@@ -17,7 +17,7 @@ ui:
   dist: ui/dist
 contributes:
   shell.app:
-    - {id: edge, route: edge, title: IoT Edge, description: "Devices, gateways, alarms and robots", icon: factory, color: "#0369a1", roles: [Edge Engineer, Edge Reviewer, Edge Viewer]}
+    - {id: edge, route: edge, title: IoT Edge, description: "Devices, gateways, alarms and robots", icon: factory, color: "#0369a1", installable: true, roles: [Edge Engineer, Edge Reviewer, Edge Viewer]}
   shell.open:
     - {id: edge, package: edge, path: "edge/e/{entity}/{id}", list: "edge/e/{entity}"}
   shell.public:
