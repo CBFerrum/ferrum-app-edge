@@ -16,7 +16,9 @@
     - {name: provision_key, type: data, read_only: true, no_copy: true, label: Key for Adding Devices}
     - {name: provision_hash, type: data, read_only: true, no_copy: true, hidden: true}
   actions:
-    - {name: publish, label: Publish, permission: write}
+    - {name: publish, label: Publish, permission: write,
+       contract: {effect: transactional_action, completion: "The body is checked and becomes the published revision, one higher, that gateways are sent at their next config pull; an audit entry says who, committed with this receipt",
+                  returns: {type: object, properties: {revision: {type: integer}}}}}
   list: {columns: [definition_name, status, revision], sort: definition_name asc}
 
 - name: EdgeRule
@@ -69,17 +71,33 @@
     - {name: transition_note, type: text, read_only: true, no_copy: true, label: What It Kept}
     - {name: notes, type: text}
   actions:
-    - {name: watch, label: Watch It, permission: write}
-    - {name: submit_for_review, label: Send for Review, permission: write}
-    - {name: send_back, label: Send Back, permission: write}
-    - {name: approve, label: Approve, permission: write}
+    - {name: watch, label: Watch It, permission: write,
+       params: [{name: minutes, label: For How Many Minutes, type: int, description: "What passes through is kept for this long, at most 60; 0 stops watching. 10 when empty"}],
+       contract: {effect: transactional_action, completion: "The flow keeps traces of what passes through until the time chosen, or stops keeping them; nothing that runs changes, committed with this receipt",
+                  returns: {type: object, properties: {done: {type: string}}}}}
+    - {name: submit_for_review, label: Send for Review, permission: write,
+       contract: {effect: transactional_action, completion: "A draft whose simulated version is the one saved is In Review, with the sender noted; refused when it was not simulated as it is, committed with this receipt",
+                  returns: {type: object, properties: {done: {type: string}}}}}
+    - {name: send_back, label: Send Back, permission: write,
+       params: [{name: note, label: Why, type: text, description: "What the author should change"}],
+       contract: {effect: transactional_action, completion: "A flow In Review is a Draft again with the reviewer's note; only an Edge Reviewer may, committed with this receipt",
+                  returns: {type: object, properties: {done: {type: string}}}}}
+    - {name: approve, label: Approve, permission: write,
+       contract: {effect: transactional_action, completion: "A flow In Review is Approved by an Edge Reviewer who did not send it, with who and when noted, committed with this receipt",
+                  returns: {type: object, properties: {done: {type: string}}}}}
     - name: activate
       label: Run It
       permission: write
       params:
         - {name: transition, label: What It Remembers, type: select, options: [Start Empty, Drain First, Keep Unchanged], description: "Start Empty: the new revision remembers nothing. Drain First: what is open in the running one (windows, episodes) says what it has, then the new one starts empty. Keep Unchanged: steps whose settings did not change keep what they remembered, the rest start empty."}
-    - {name: stop, label: Stop It, permission: write}
-    - {name: revise, label: Change It, permission: write}
+      contract: {effect: transactional_action, completion: "The approved version, exactly as simulated, is kept as a new revision and is live: gateways run it from their next config pull, with what it remembers as chosen; refused when a flow it uses changed since, committed with this receipt",
+                  returns: {type: object, properties: {done: {type: string}}}}
+    - {name: stop, label: Stop It, permission: write,
+       contract: {effect: transactional_action, completion: "The flow is no longer live: gateways stop it at their next config pull, committed with this receipt",
+                  returns: {type: object, properties: {done: {type: string}}}}}
+    - {name: revise, label: Change It, permission: write,
+       contract: {effect: transactional_action, completion: "A flow In Review or Approved is a Draft again and its approval is gone; a live revision keeps running until a new one is run, committed with this receipt",
+                  returns: {type: object, properties: {done: {type: string}}}}}
   list: {columns: [flow_name, status, live, revision, site], sort: flow_name asc}
 
 - name: EdgeAlarm
@@ -272,8 +290,12 @@
     - {name: started_by, type: data, read_only: true, no_copy: true}
     - {name: note, type: text, read_only: true, no_copy: true, label: Why It Stopped}
   actions:
-    - {name: start, label: Start It, permission: write}
-    - {name: pause, label: Pause It, permission: write}
+    - {name: start, label: Start It, permission: write,
+       contract: {effect: transactional_action, completion: "A draft or paused rollout is Running: its devices are offered the firmware in its stages from the next upkeep, committed with this receipt",
+                  returns: {type: object, properties: {done: {type: string}}}}}
+    - {name: pause, label: Pause It, permission: write,
+       contract: {effect: transactional_action, completion: "A running rollout is Paused: no device is offered the firmware while it stays paused, committed with this receipt",
+                  returns: {type: object, properties: {done: {type: string}}}}}
   list: {columns: [rollout_name, firmware, status, site], sort: rollout_name asc}
 
 - name: EdgeSchedule
