@@ -29,6 +29,32 @@ overlays:
       - {op: add_field, column: true, field: {name: edge_shows, type: data, label: Shows Its Customer, description: "Which readings its customer sees, comma separated, with a star for the rest of a name: temp.*, power. All of them, if empty"}}
       - {op: add_field, column: true, field: {name: edge_tags, type: data, label: Tags, in_list: true, description: "Comma separated: what lets many devices be found and asked at once"}}
       - {op: add_field, column: true, field: {name: edge_asset, type: link, to: EdgeAsset, label: Belongs To, description: "Where it sits among the things that matter here"}}
+      - op: add_action
+        action:
+          name: issue_credentials
+          label: Give It a Way In
+          permission: write
+          params:
+            - {name: kind, label: Kind, type: select, options: [token, password, certificate], required: true, description: "A token for the device API, a password for MQTT (with a client id, a user name or both), or a certificate's fingerprint for TLS"}
+            - {name: client_id, label: MQTT Client Id, type: data}
+            - {name: username, label: MQTT User, type: data}
+            - {name: certificate, label: Certificate, type: text, description: "The certificate in PEM, or its SHA-256 fingerprint; never a private key"}
+          contract:
+            effect: transactional_action
+            completion: "The device has a new way of proving who it is, replacing the one of that kind before; only a hash is kept, and its gateway ends connections made with the old one at its next exchange. Takes Edge Engineer. Committed with this receipt; a token or password is in this answer only"
+            answer_once: {fields: [token, password], then: "Give it a new one: the one before stops working"}
+            returns: {type: object, properties: {token: {type: string}, password: {type: string}, client_id: {type: [string, "null"]}, username: {type: [string, "null"]}, fingerprint: {type: string}}}
+      - op: add_action
+        action:
+          name: revoke_credentials
+          label: Take Its Way In Away
+          permission: write
+          params:
+            - {name: kind, label: Kind, type: select, options: [token, password, certificate], description: "One way of proving who it is; every way when empty"}
+          contract:
+            effect: transactional_action
+            completion: "The device can no longer prove who it is that way (or any way); its gateway ends such connections at its next exchange. Takes Edge Engineer. Committed with this receipt"
+            returns: {type: object, properties: {revoked: {type: boolean}}}
 
 roles:
   - name: Edge Viewer

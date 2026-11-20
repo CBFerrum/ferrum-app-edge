@@ -328,14 +328,10 @@ fn fingerprint_of(text: &str) -> Result<String> {
     Ok(hex::encode(Sha256::digest(der)))
 }
 
-async fn new_token(k: &Kernel, ctx: &Ctx, id: Uuid) -> Result<Value> {
-    credentials(k, ctx, id, &json!({"kind": "token"})).await
-}
-
 /// How a device proves who it is. A secret is shown once, and only its hash is kept here or goes to
 /// a gateway. Each kind replaces the one before it, and a gateway hears of it at its next exchange,
 /// which ends any connection made with the old one.
-async fn credentials(k: &Kernel, ctx: &Ctx, id: Uuid, b: &Value) -> Result<Value> {
+pub(crate) async fn credentials(k: &Kernel, ctx: &Ctx, tx: &mut ferrum_kernel::Tx, id: Uuid, b: &Value) -> Result<Value> {
     let text = |key: &str| b[key].as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
     let mut v = Doc::new();
     let answer = match b["kind"].as_str() {
@@ -362,26 +358,24 @@ async fn credentials(k: &Kernel, ctx: &Ctx, id: Uuid, b: &Value) -> Result<Value
         }
         _ => return Err(Error::field("kind", "token, password or certificate")),
     };
-    let mut tx = k.db.tenant_tx(ctx.tenant).await?;
     if let Some(fingerprint) = answer["fingerprint"].as_str() {
         let taken: Option<i32> = sqlx::query_scalar("select 1 from e_device where tenant_id = $1 and edge_certificate = $2 and id <> $3")
             .bind(ctx.tenant)
             .bind(fingerprint)
             .bind(id)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut **tx)
             .await?;
         if taken.is_some() {
             return Err(Error::field("certificate", "another device has that certificate"));
         }
     }
-    k.set_values_tx(&sys(ctx), &mut tx, "Device", id, v).await?;
-    audit::record(&mut tx, ctx, "Device", id, "edge.credentials_issued", None, json!({"kind": b["kind"]})).await?;
-    tx.commit().await?;
+    k.set_values_tx(&sys(ctx), tx, "Device", id, v).await?;
+    audit::record(tx, ctx, "Device", id, "edge.credentials_issued", None, json!({"kind": b["kind"]})).await?;
     Ok(answer)
 }
 
 /// Takes away one way of proving who it is, or all of them.
-async fn revoke(k: &Kernel, ctx: &Ctx, id: Uuid, kind: Option<&str>) -> Result<Value> {
+pub(crate) async fn revoke(k: &Kernel, ctx: &Ctx, tx: &mut ferrum_kernel::Tx, id: Uuid, kind: Option<&str>) -> Result<Value> {
     let mut v = Doc::new();
     for (name, fields) in
         [("token", &["edge_token_hash"][..]), ("password", &["edge_client_id", "edge_username", "edge_password_hash"]), ("certificate", &["edge_certificate"])]
@@ -392,15 +386,38 @@ async fn revoke(k: &Kernel, ctx: &Ctx, id: Uuid, kind: Option<&str>) -> Result<V
             }
         }
     }
-    let mut tx = k.db.tenant_tx(ctx.tenant).await?;
-    k.set_values_tx(&sys(ctx), &mut tx, "Device", id, v).await?;
-    audit::record(&mut tx, ctx, "Device", id, "edge.credentials_revoked", None, json!({"kind": kind})).await?;
-    tx.commit().await?;
+    k.set_values_tx(&sys(ctx), tx, "Device", id, v).await?;
+    audit::record(tx, ctx, "Device", id, "edge.credentials_revoked", None, json!({"kind": kind})).await?;
     Ok(json!({"revoked": true}))
 }
 
 /// Lets devices of a definition add themselves, with a key and secret every one of them holds, or
 /// stops that. The secret is shown once.
+/// `Device.issue_credentials` and `revoke_credentials`, which IoT Edge adds to the platform's Device. They take
+/// Edge Engineer, whatever else grants write on devices, as the routes always did, and a device of a site closed to
+/// the caller is not there for them.
+pub struct DeviceHook;
+
+#[async_trait]
+impl ferrum_kernel::DocHook for DeviceHook {
+    fn name(&self) -> &'static str {
+        "edge.device"
+    }
+
+    async fn action(&self, hc: &mut ferrum_kernel::HookCtx<'_>, name: &str, doc: &Doc, params: &Value) -> Result<Option<Value>> {
+        if !["issue_credentials", "revoke_credentials"].contains(&name) {
+            return Ok(None);
+        }
+        may(hc.ctx, ENGINEER)?;
+        let id = ferrum_domain::util::id(doc, "id").ok_or_else(|| Error::internal("no id"))?;
+        ferrum_ops::site::device_site(hc.kernel, hc.ctx, id).await?;
+        Ok(Some(match name {
+            "issue_credentials" => credentials(hc.kernel, hc.ctx, hc.tx, id, params).await?,
+            _ => revoke(hc.kernel, hc.ctx, hc.tx, id, params["kind"].as_str().filter(|k| !k.is_empty())).await?,
+        }))
+    }
+}
+
 /// `DeviceDefinition.allow_joining` and `stop_joining`, in the gate's transaction.
 pub(crate) async fn allow_joining(tx: &mut ferrum_kernel::Tx, ctx: &Ctx, id: Uuid, allow: bool) -> Result<Value> {
     let (key, secret) = (allow.then(new_secret), allow.then(new_secret));
@@ -738,10 +755,7 @@ async fn signed_in(k: &Kernel, ctx: &Ctx, req: &SiteRequest) -> Result<SiteRespo
             let key = b["key"].as_str().filter(|k| !k.is_empty() && k.len() <= 200).ok_or_else(|| Error::field("key", "which attribute?"))?;
             desire(k, ctx, uuid(id)?, key, &b["value"]).await?
         }
-        ("POST", ["devices", id, "token"]) => {
-            may(ctx, ENGINEER)?;
-            new_token(k, ctx, uuid(id)?).await?
-        }
+        ("POST", ["devices", id, "token"]) => through(k, ctx, req, "edge.device.issue_credentials", uuid(id)?, json!({"kind": "token"})).await?,
         ("POST", ["definitions", id, "provisioning"]) => through(k, ctx, req, "edge.device_definition.allow_joining", uuid(id)?, json!({})).await?,
         ("DELETE", ["definitions", id, "provisioning"]) => through(k, ctx, req, "edge.device_definition.stop_joining", uuid(id)?, json!({})).await?,
         ("GET", ["devices", id, "connection"]) => {
@@ -749,12 +763,13 @@ async fn signed_in(k: &Kernel, ctx: &Ctx, req: &SiteRequest) -> Result<SiteRespo
             connection(k, ctx, uuid(id)?).await?
         }
         ("POST", ["devices", id, "credentials"]) => {
-            may(ctx, ENGINEER)?;
-            credentials(k, ctx, uuid(id)?, &body(req)?).await?
+            let b = body(req)?;
+            let params = json!({"kind": b["kind"], "client_id": b["client_id"], "username": b["username"], "certificate": b["certificate"]});
+            through(k, ctx, req, "edge.device.issue_credentials", uuid(id)?, params).await?
         }
         ("DELETE", ["devices", id, "credentials"]) => {
-            may(ctx, ENGINEER)?;
-            revoke(k, ctx, uuid(id)?, req.query.get("kind").and_then(Value::as_str)).await?
+            let kind = req.query.get("kind").cloned().unwrap_or(Value::Null);
+            through(k, ctx, req, "edge.device.revoke_credentials", uuid(id)?, json!({"kind": kind})).await?
         }
         ("POST", ["strangers", "claim"]) => {
             may(ctx, ENGINEER)?;

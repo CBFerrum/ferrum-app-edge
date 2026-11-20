@@ -74,6 +74,26 @@ async fn scenario() {
     let got = of_press(&gateway1.fetch(&t, "").await.unwrap()).await.basic.unwrap();
     assert_eq!((got.client_id.as_deref(), got.username, got.password), (Some("line-4"), None, hash(password)));
 
+    // ───── the same operation through the gate: Edge Engineer's alone, and no receipt keeps a secret ─────
+    let ops = t.person("ops@connect.test", &["Ops Manager"]).await;
+    let issue = |key: &str| {
+        ferrum_kernel::capability::Invocation::new("edge.device.issue_credentials", json!({"id": press, "params": {"kind": "token"}})).key(key.to_string())
+    };
+    assert!(t.k.invoke(&ops, issue("ops-token-1")).await.is_err(), "writing devices is not giving them a way in");
+    let given = t.k.invoke(&engineer, issue("eng-token-1")).await.unwrap();
+    let third = given.result["token"].as_str().unwrap().to_string();
+    let repeat = t.k.invoke(&engineer, issue("eng-token-1")).await.unwrap();
+    assert!(repeat.repeated && repeat.result.get("token").is_none(), "a token is given once: {:?}", repeat.result);
+    let mut tx = t.tx().await;
+    let kept: Vec<String> = sqlx::query_scalar("select coalesce(result::text, '') from logic_effect where tenant_id = $1 and capability like 'edge.device.%'")
+        .bind(t.tenant)
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert!(!kept.is_empty(), "the screen's calls went through the gate too");
+    assert!(kept.iter().all(|r| !r.contains(&third) && !r.contains(&again) && !r.contains(password)), "no receipt keeps a secret: {kept:?}");
+
     // ───── a certificate, by its fingerprint or its PEM, and never a key ─────
     let fingerprint = "A".repeat(64);
     let said = t.api(&engineer, "POST", &path, json!({"kind": "certificate", "certificate": fingerprint})).await.unwrap();
