@@ -105,7 +105,7 @@ pub(crate) fn may(ctx: &Ctx, roles: &[&str]) -> Result<()> {
 
 /// A screen's change goes through the same declared operation an agent or a program calls, as the person, under
 /// the request's Idempotency-Key, or a key made for this one request.
-async fn through(k: &Kernel, ctx: &Ctx, req: &SiteRequest, capability: &str, id: Uuid, params: Value) -> Result<Value> {
+async fn through(k: &Kernel, ctx: &Ctx, req: &SiteRequest, capability: &str, id: impl Into<Option<Uuid>>, params: Value) -> Result<Value> {
     // Built field by field: the parity check resolves calls by name, and this crate's gateway has many a `new`.
     // A Value answers Null for a header that is not there (a Map would panic).
     let key = match &Value::Object(req.headers.clone())["idempotency-key"] {
@@ -113,7 +113,11 @@ async fn through(k: &Kernel, ctx: &Ctx, req: &SiteRequest, capability: &str, id:
         Value::Null => Uuid::now_v7().to_string(),
         _ => return Err(Error::invalid("send an Idempotency-Key of 8 to 200 characters")),
     };
-    let input = json!({"id": id, "params": params});
+    // A collection operation names no record.
+    let input = match id.into() {
+        Some(id) => json!({"id": id, "params": params}),
+        None => json!({"params": params}),
+    };
     let inv = Invocation { capability: capability.into(), version: None, input, effect_key: Some(key), environment: PRODUCTION.into() };
     Ok(k.invoke(ctx, inv).await?.result)
 }
@@ -404,6 +408,10 @@ impl ferrum_kernel::DocHook for DeviceHook {
         "edge.device"
     }
 
+    async fn collection(&self, hc: &mut ferrum_kernel::HookCtx<'_>, name: &str, params: &Value) -> Result<Option<Value>> {
+        Self::claims(hc, name, params).await
+    }
+
     async fn action(&self, hc: &mut ferrum_kernel::HookCtx<'_>, name: &str, doc: &Doc, params: &Value) -> Result<Option<Value>> {
         if !["issue_credentials", "revoke_credentials", "settle_charging"].contains(&name) {
             return Ok(None);
@@ -428,6 +436,23 @@ impl ferrum_kernel::DocHook for DeviceHook {
             }
             "issue_credentials" => credentials(hc.kernel, hc.ctx, hc.tx, id, params).await?,
             _ => revoke(hc.kernel, hc.ctx, hc.tx, id, params["kind"].as_str().filter(|k| !k.is_empty())).await?,
+        }))
+    }
+}
+
+impl DeviceHook {
+    /// `Device.claim_device` and `claim_stranger`: no record yet, Edge Engineer as the routes took.
+    async fn claims(hc: &mut ferrum_kernel::HookCtx<'_>, name: &str, params: &Value) -> Result<Option<Value>> {
+        if !["claim_device", "claim_stranger"].contains(&name) {
+            return Ok(None);
+        }
+        may(hc.ctx, ENGINEER)?;
+        Ok(Some(match name {
+            "claim_device" => {
+                let text = |key: &str| params[key].as_str().unwrap_or_default();
+                fleet::claim(hc.kernel, hc.ctx, hc.tx, text("code"), text("secret")).await?
+            }
+            _ => claim(hc.kernel, hc.ctx, hc.tx, params).await?,
         }))
     }
 }
@@ -481,25 +506,24 @@ async fn connection(k: &Kernel, ctx: &Ctx, id: Uuid) -> Result<Value> {
     }))
 }
 
-async fn claim(k: &Kernel, ctx: &Ctx, b: &Value) -> Result<Value> {
+/// `Device.claim_stranger`, in the gate's transaction.
+async fn claim(k: &Kernel, ctx: &Ctx, tx: &mut ferrum_kernel::Tx, b: &Value) -> Result<Value> {
     let gateway = uuid(b["gateway"].as_str().unwrap_or_default())?;
     let code = b["code"].as_str().unwrap_or_default().trim();
     if code.is_empty() {
         return Err(Error::field("code", "which device?"));
     }
-    let mut tx = k.db.tenant_tx(ctx.tenant).await?;
     let site: Option<Option<Uuid>> =
-        sqlx::query_scalar("select site from e_device where tenant_id = $1 and id = $2").bind(ctx.tenant).bind(gateway).fetch_optional(&mut *tx).await?;
+        sqlx::query_scalar("select site from e_device where tenant_id = $1 and id = $2").bind(ctx.tenant).bind(gateway).fetch_optional(&mut **tx).await?;
     let site = site.ok_or_else(|| Error::NotFound("gateway".into()))?;
     let doc = json!({"device_name": b["name"].as_str().unwrap_or(code), "device_code": code, "kind": b["kind"].as_str().unwrap_or("Machine"), "site": site, "gateway": gateway, "edge_definition": b["definition"]});
-    let made = k.insert_tx(ctx, &mut tx, "Device", doc.as_object().cloned().unwrap_or_default()).await?;
+    let made = k.insert_tx(ctx, tx, "Device", doc.as_object().cloned().unwrap_or_default()).await?;
     sqlx::query("delete from edge_stranger where tenant_id = $1 and gateway_id = $2 and code = $3")
         .bind(ctx.tenant)
         .bind(gateway)
         .bind(code)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
-    tx.commit().await?;
     Ok(json!({"id": made.get("id")}))
 }
 
@@ -660,9 +684,8 @@ async fn signed_in(k: &Kernel, ctx: &Ctx, req: &SiteRequest) -> Result<SiteRespo
             fleet::list(k, ctx, &fleet::Selection::from_query(&req.query)).await?
         }
         ("POST", ["devices", "claim"]) => {
-            may(ctx, ENGINEER)?;
             let b = body(req)?;
-            fleet::claim(k, ctx, b["code"].as_str().unwrap_or_default(), b["secret"].as_str().unwrap_or_default()).await?
+            through(k, ctx, req, "edge.device.claim_device", None::<Uuid>, json!({"code": b["code"], "secret": b["secret"]})).await?
         }
         ("GET", ["solutions"]) => {
             may(ctx, READ)?;
@@ -791,8 +814,9 @@ async fn signed_in(k: &Kernel, ctx: &Ctx, req: &SiteRequest) -> Result<SiteRespo
             through(k, ctx, req, "edge.device.revoke_credentials", uuid(id)?, json!({"kind": kind})).await?
         }
         ("POST", ["strangers", "claim"]) => {
-            may(ctx, ENGINEER)?;
-            claim(k, ctx, &body(req)?).await?
+            let b = body(req)?;
+            let params = json!({"gateway": b["gateway"], "code": b["code"], "name": b["name"], "kind": b["kind"], "definition": b["definition"]});
+            through(k, ctx, req, "edge.device.claim_stranger", None::<Uuid>, params).await?
         }
         ("POST", ["alarms", id, "acknowledge"]) => through(k, ctx, req, "edge.edge_alarm.acknowledge", uuid(id)?, json!({"note": body(req)?["note"]})).await?,
         ("POST", ["alarms", id, "clear"]) => through(k, ctx, req, "edge.edge_alarm.clear", uuid(id)?, json!({"note": body(req)?["note"]})).await?,

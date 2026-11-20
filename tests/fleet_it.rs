@@ -158,6 +158,18 @@ async fn scenario() {
     assert!(attempt("NOBODY", "under-the-lid").await.is_err());
     assert!(t.api(&viewer, "POST", "/devices/claim", json!({"code": "NEW-1", "secret": "under-the-lid"})).await.is_err());
     attempt("NEW-1", "under-the-lid").await.expect("claimed");
+    // It went through the gate, and the secret is in no receipt and no audit entry.
+    let mut tx = t.tx().await;
+    let kept: Vec<String> = sqlx::query_scalar(
+        "select coalesce(result::text, '') || coalesce(input_digest, '') from logic_effect where tenant_id = $1 and capability = 'edge.device.claim_device' \
+         union all select coalesce(diff::text, '') from audit_event where tenant_id = $1 and action = 'edge.claimed'",
+    )
+    .bind(t.tenant)
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert!(kept.len() >= 2 && kept.iter().all(|k| !k.contains("under-the-lid")), "{kept:?}");
     assert_eq!(t.k.get(&t.admin, "Device", claimed, false).await.unwrap()["lifecycle"], "Claimed");
     let old = json!({"device": claimed, "name": "claim", "value": {"secret_hash": hex::encode(sha2::Sha256::digest(b"stale")), "for_ms": 1_000}});
     t.fact(north, "edge.event", Utc::now() - chrono::Duration::minutes(5), old).await;

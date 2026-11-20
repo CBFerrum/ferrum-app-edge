@@ -46,6 +46,35 @@ overlays:
             returns: {type: object, properties: {token: {type: string}, password: {type: string}, client_id: {type: [string, "null"]}, username: {type: [string, "null"]}, fingerprint: {type: string}}}
       - op: add_action
         action:
+          name: claim_device
+          label: Claim a Device
+          permission: create
+          collection: true
+          params:
+            - {name: code, label: Device Code, type: data, required: true}
+            - {name: secret, label: Claim Secret, type: data, required: true, secret: true, description: "The secret the device said it can be claimed with, while it is offered"}
+          contract:
+            effect: transactional_action
+            completion: "A device offering that secret, in time, is shown to be held: an Imported one becomes Claimed, and the audit says who. Any mistake gets one answer, which says nothing about which devices exist. Takes Edge Engineer. Committed with this receipt"
+            returns: {type: object, properties: {device: {type: string, format: uuid, "x-ferrum-link": Device}}}
+      - op: add_action
+        action:
+          name: claim_stranger
+          label: Make a Device of a Stranger
+          permission: create
+          collection: true
+          params:
+            - {name: gateway, label: Gateway, type: link, to: Device, required: true, description: "The gateway that heard it on a shared connection"}
+            - {name: code, label: Code It Was Heard As, type: data, required: true}
+            - {name: name, label: Name, type: data}
+            - {name: kind, label: Kind, type: data, description: "Machine when empty"}
+            - {name: definition, label: Definition, type: link, to: DeviceDefinition}
+          contract:
+            effect: transactional_action
+            completion: "A device record is made at the gateway's site, behind that gateway, and the stranger is no longer listed. Takes Edge Engineer. Committed with this receipt"
+            returns: {type: object, properties: {id: {type: string, format: uuid, "x-ferrum-link": Device}}}
+      - op: add_action
+        action:
           name: settle_charging
           label: Settle a Charging Session
           permission: read
