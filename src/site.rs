@@ -951,6 +951,13 @@ async fn ingest(k: &Kernel, req: &SiteRequest) -> Result<SiteResponse> {
 #[async_trait]
 impl Site for EdgeSite {
     async fn handle(&self, k: &Kernel, req: SiteRequest) -> Result<SiteResponse> {
+        // A shared dashboard's link is the whole right, so whoever brings it is served alike: a site's
+        // signed-in customer, or a member, gets what anyone with the link gets.
+        if req.method == "GET"
+            && let Some(token) = req.path.trim_matches('/').strip_prefix("shared/")
+        {
+            return shared(k, &req, token).await;
+        }
         if let Some(ctx) = req.user.clone() {
             return signed_in(k, &ctx, &req).await;
         }
@@ -958,10 +965,6 @@ impl Site for EdgeSite {
         match (req.method.as_str(), path.as_str()) {
             ("POST", "config") => gateway_config(k, &req).await,
             ("POST", "ingest") => ingest(k, &req).await,
-            ("GET", other) => match other.strip_prefix("shared/") {
-                Some(token) => shared(k, &req, token).await,
-                None => Err(Error::NotFound("route".into())),
-            },
             _ => Err(Error::NotFound("route".into())),
         }
     }

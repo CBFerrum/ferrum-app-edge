@@ -149,6 +149,15 @@ async fn scenario() {
     let shown: Vec<&str> = public.1["board"]["widgets"].as_array().unwrap().iter().filter_map(|w| w["id"].as_str()).collect();
     assert!(!shown.contains(&"start") && !shown.contains(&"set"), "a visitor changes nothing: {shown:?}");
     assert!(public.1["board"].get("shared_hash").is_none());
+    // The link is the right: someone signed in (a site's customer, a member with or without a role here) is
+    // served exactly as anyone, no more and no less.
+    for who in [&outsider, &viewer, &engineer] {
+        let (status, seen) = t.visit_as(who, &format!("/shared/{token}")).await;
+        assert_eq!((status, &seen["name"], &seen["board"]), (public.0, &public.1["name"], &public.1["board"]), "{}", who.email);
+        assert_eq!(seen["data"]["line"]["data"]["series"], public.1["data"]["line"]["data"]["series"], "{}", who.email);
+        assert_eq!(seen["data"]["fleet"], public.1["data"]["fleet"], "{}", who.email);
+        assert_eq!(t.visit_as(who, "/shared/not-the-token").await.0, 404, "{}", who.email);
+    }
     assert_eq!(t.visit("/shared/not-the-token").await.0, 404);
     let second = t.api(&engineer, "POST", &format!("/boards/{board}/share"), json!({})).await.unwrap()["token"].as_str().unwrap().to_string();
     assert_eq!(t.visit(&format!("/shared/{token}")).await.0, 404, "a new link ends the old one");

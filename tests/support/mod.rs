@@ -124,6 +124,15 @@ impl T {
         (r.status, serde_json::from_slice(&r.body).unwrap_or(Value::Null))
     }
 
+    /// The same `GET` from someone signed in (a site's customer or a member): a public page answers it alike.
+    pub async fn visit_as(&self, ctx: &Ctx, path: &str) -> (u16, Value) {
+        let site = self.k.hooks.site("edge").unwrap().clone();
+        match site.handle(&self.k, request(self, Some(ctx), "GET", path, Map::new(), vec![])).await {
+            Ok(r) => (r.status, serde_json::from_slice(&r.body).unwrap_or(Value::Null)),
+            Err(e) => (e.status(), Value::Null),
+        }
+    }
+
     /// This workspace as the system, for what runs with nobody at the keyboard.
     pub fn system(&self) -> Ctx {
         ferrum_domain::util::sys(&self.admin)
