@@ -83,7 +83,7 @@ use uuid::Uuid;
 pub struct EdgeSite;
 
 const READ: &[&str] = &["Edge Viewer", "Edge Engineer", "Edge Reviewer"];
-const ENGINEER: &[&str] = &["Edge Engineer"];
+pub(crate) const ENGINEER: &[&str] = &["Edge Engineer"];
 const FLOWS: &[&str] = &["Edge Engineer", "Edge Reviewer"];
 /// Making a charging session money. Asking equipment for anything takes no list here: the ledger asks
 /// whoever asks, device by device, for the dispatch role and a site that admits them.
@@ -95,7 +95,7 @@ const MAX_INGEST: usize = 256 << 10;
 /// The rule Operations keeps (its own is not public): an administrator reads and configures without the
 /// role, and settles only with it, which they can give themselves. `has_role` holds every role for an
 /// administrator, so the roles held are read here instead.
-fn may(ctx: &Ctx, roles: &[&str]) -> Result<()> {
+pub(crate) fn may(ctx: &Ctx, roles: &[&str]) -> Result<()> {
     let admin = ctx.is_admin && [READ, ENGINEER, FLOWS].contains(&roles);
     if admin || roles.iter().any(|r| ctx.roles.iter().any(|held| held == r)) {
         return Ok(());
@@ -393,9 +393,9 @@ pub(crate) async fn revoke(k: &Kernel, ctx: &Ctx, tx: &mut ferrum_kernel::Tx, id
 
 /// Lets devices of a definition add themselves, with a key and secret every one of them holds, or
 /// stops that. The secret is shown once.
-/// `Device.issue_credentials` and `revoke_credentials`, which IoT Edge adds to the platform's Device. They take
-/// Edge Engineer, whatever else grants write on devices, as the routes always did, and a device of a site closed to
-/// the caller is not there for them.
+/// `Device.issue_credentials`, `revoke_credentials` and `settle_charging`, which IoT Edge adds to the platform's
+/// Device. They take the roles the routes always did (Edge Engineer; Edge Engineer or Ops Manager to settle), whatever
+/// else grants on devices, and a device of a site closed to the caller is not there for them.
 pub struct DeviceHook;
 
 #[async_trait]
@@ -405,13 +405,27 @@ impl ferrum_kernel::DocHook for DeviceHook {
     }
 
     async fn action(&self, hc: &mut ferrum_kernel::HookCtx<'_>, name: &str, doc: &Doc, params: &Value) -> Result<Option<Value>> {
-        if !["issue_credentials", "revoke_credentials"].contains(&name) {
+        if !["issue_credentials", "revoke_credentials", "settle_charging"].contains(&name) {
             return Ok(None);
         }
-        may(hc.ctx, ENGINEER)?;
+        may(hc.ctx, if name == "settle_charging" { SETTLE } else { ENGINEER })?;
         let id = ferrum_domain::util::id(doc, "id").ok_or_else(|| Error::internal("no id"))?;
         ferrum_ops::site::device_site(hc.kernel, hc.ctx, id).await?;
         Ok(Some(match name {
+            "settle_charging" => {
+                let session = params["session"].as_str().and_then(|s| s.parse::<Uuid>().ok()).ok_or_else(|| Error::field("session", "the id of a session"))?;
+                let energy_wh = match &params["energy_wh"] {
+                    Value::Null => None,
+                    Value::String(t) => Some(t.trim().parse::<f64>().map_err(|_| Error::field("energy_wh", "a number of watt-hours"))?),
+                    v => Some(v.as_f64().ok_or_else(|| Error::field("energy_wh", "a number of watt-hours"))?),
+                };
+                let s = crate::charging::Settle {
+                    reference: params["reference"].as_str().unwrap_or_default().to_string(),
+                    energy_wh,
+                    note: params["note"].as_str().map(str::to_string),
+                };
+                crate::charging::settle(hc.ctx, hc.tx, id, session, s).await?
+            }
             "issue_credentials" => credentials(hc.kernel, hc.ctx, hc.tx, id, params).await?,
             _ => revoke(hc.kernel, hc.ctx, hc.tx, id, params["kind"].as_str().filter(|k| !k.is_empty())).await?,
         }))
@@ -637,8 +651,9 @@ async fn signed_in(k: &Kernel, ctx: &Ctx, req: &SiteRequest) -> Result<SiteRespo
             crate::platform_flows::traces(k, ctx, uuid(id)?, since).await?
         }
         ("POST", ["flows", id, "simulate"]) => {
-            may(ctx, ENGINEER)?;
-            return simulate_flow(k, ctx, uuid(id)?, &body(req)?).await.map(ok);
+            let b = body(req)?;
+            let script = if b["script"].is_null() { Value::Null } else { json!(b["script"].to_string()) };
+            through(k, ctx, req, "edge.edge_flow.simulate", uuid(id)?, json!({"script": script, "until": b["until"]})).await?
         }
         ("GET", ["devices"]) => {
             may(ctx, READ)?;
@@ -677,14 +692,18 @@ async fn signed_in(k: &Kernel, ctx: &Ctx, req: &SiteRequest) -> Result<SiteRespo
             crate::charging::list(k, ctx, device).await?
         }
         ("POST", ["charging", id, "settle"]) => {
-            may(ctx, SETTLE)?;
+            let session = uuid(id)?;
+            let mut tx = k.db.tenant_tx(ctx.tenant).await?;
+            let charger: Option<Uuid> = sqlx::query_scalar("select device_id from edge_charging_session where tenant_id = $1 and id = $2")
+                .bind(ctx.tenant)
+                .bind(session)
+                .fetch_optional(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            let charger = charger.ok_or_else(|| Error::NotFound("session".into()))?;
             let b = body(req)?;
-            let s = crate::charging::Settle {
-                reference: b["reference"].as_str().unwrap_or_default().to_string(),
-                energy_wh: b["energy_wh"].as_f64(),
-                note: b["note"].as_str().map(str::to_string),
-            };
-            crate::charging::settle(k, ctx, uuid(id)?, s).await?
+            let params = json!({"session": session, "reference": b["reference"], "energy_wh": b["energy_wh"], "note": b["note"]});
+            through(k, ctx, req, "edge.device.settle_charging", charger, params).await?
         }
         ("GET", ["fleet"]) => {
             may(ctx, READ)?;
@@ -813,12 +832,12 @@ fn try_flow(text: &str, used: &[(String, String)], b: &Value) -> Value {
 }
 
 /// Simulating a version is what lets it go for review, and only a run that worked counts.
-async fn simulate_flow(k: &Kernel, ctx: &Ctx, id: Uuid, b: &Value) -> Result<Value> {
-    let mut tx = k.db.tenant_tx(ctx.tenant).await?;
+/// `EdgeFlow.simulate`, in the gate's transaction.
+pub(crate) async fn simulate_flow(k: &Kernel, ctx: &Ctx, tx: &mut ferrum_kernel::Tx, id: Uuid, b: &Value) -> Result<Value> {
     let text: Option<Option<String>> =
-        sqlx::query_scalar("select body from e_edge_flow where tenant_id = $1 and id = $2").bind(ctx.tenant).bind(id).fetch_optional(&mut *tx).await?;
+        sqlx::query_scalar("select body from e_edge_flow where tenant_id = $1 and id = $2").bind(ctx.tenant).bind(id).fetch_optional(&mut **tx).await?;
     let text = text.ok_or_else(|| Error::NotFound("flow".into()))?.unwrap_or_default();
-    let used = crate::usable_flows(&mut tx, ctx.tenant, id).await?;
+    let used = crate::usable_flows(tx, ctx.tenant, id).await?;
     let result = try_flow(&text, &used, b);
     let moments = result["moments"].as_array().map_or(0, Vec::len);
     if result["ok"] == json!(true) {
@@ -827,9 +846,8 @@ async fn simulate_flow(k: &Kernel, ctx: &Ctx, id: Uuid, b: &Value) -> Result<Val
         }
         let mut values = Doc::new();
         values.insert("simulated_digest".into(), result["digest"].clone());
-        k.set_values_tx(&sys(ctx), &mut tx, "EdgeFlow", id, values).await?;
+        k.set_values_tx(&sys(ctx), tx, "EdgeFlow", id, values).await?;
     }
-    tx.commit().await?;
     Ok(result)
 }
 

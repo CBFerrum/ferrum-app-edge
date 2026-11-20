@@ -102,6 +102,11 @@
     - {name: stop, label: Stop It, permission: write,
        contract: {effect: transactional_action, completion: "The flow is no longer live: gateways stop it at their next config pull, committed with this receipt",
                   returns: {type: object, properties: {done: {type: string}}}}}
+    - {name: simulate, label: Simulate, permission: write,
+       params: [{name: script, label: Script, type: text, description: "What happens, as JSON: a list of moments, each {at: seconds from the start, seen?: when the device saw it, then what came in}"},
+                {name: until, label: Until, type: int, description: "Seconds of simulated time to run to; the script's end when empty"}],
+       contract: {effect: transactional_action, completion: "The saved flow is run against the script by the code a gateway runs; when something happened, its digest is noted as simulated, which is what lets this version go for review. Nothing runs anywhere. Takes Edge Engineer. Committed with this receipt",
+                  returns: {type: object, properties: {ok: {type: boolean}, digest: {type: string}, error: {type: string}, moments: {type: array, items: {type: object}}}}}}
     - {name: revise, label: Change It, permission: write,
        contract: {effect: transactional_action, completion: "A flow In Review or Approved is a Draft again and its approval is gone; a live revision keeps running until a new one is run, committed with this receipt",
                   returns: {type: object, properties: {done: {type: string}}}}}

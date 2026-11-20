@@ -226,6 +226,16 @@ impl DocHook for FlowHook {
 
     async fn action(&self, hc: &mut HookCtx<'_>, name: &str, doc: &Doc, params: &Value) -> Result<Option<Value>> {
         let record = id(doc, "id").ok_or_else(|| Error::internal("no id"))?;
+        // Simulating is an author's: Edge Engineer, as the route always took, though reviewers may write flows.
+        if name == "simulate" {
+            site::may(hc.ctx, site::ENGINEER)?;
+            let script = match params.get("script").and_then(Value::as_str).filter(|t| !t.trim().is_empty()) {
+                Some(text) => serde_json::from_str::<Value>(text).map_err(|e| Error::field("script", format!("it is not JSON: {e}")))?,
+                None => json!([]),
+            };
+            let b = json!({"script": script, "until": params.get("until").cloned().unwrap_or(Value::Null)});
+            return Ok(Some(site::simulate_flow(hc.kernel, hc.ctx, hc.tx, record, &b).await?));
+        }
         let status = s(doc, "status").unwrap_or("Draft").to_string();
         let body = s(doc, "body").unwrap_or_default().to_string();
         let me = hc.ctx.email.clone();

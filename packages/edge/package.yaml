@@ -46,6 +46,20 @@ overlays:
             returns: {type: object, properties: {token: {type: string}, password: {type: string}, client_id: {type: [string, "null"]}, username: {type: [string, "null"]}, fingerprint: {type: string}}}
       - op: add_action
         action:
+          name: settle_charging
+          label: Settle a Charging Session
+          permission: read
+          params:
+            - {name: session, label: Session, type: data, ask: false, description: "The id of a stopped charging session of this charger"}
+            - {name: reference, label: Reference, type: data, required: true, description: "What it settles against: an invoice or a receipt"}
+            - {name: energy_wh, label: Energy (Wh), type: decimal, description: "A figure you stand behind instead of what the evidence gave; needs a note"}
+            - {name: note, label: Why, type: text}
+          contract:
+            effect: transactional_action
+            completion: "A stopped session of this charger is settled once: clean evidence on the caller's word, anything else only with their figure and why, kept on the session and the audit. Takes Edge Engineer or Ops Manager (an administrator too only with one of them). Committed with this receipt"
+            returns: {type: object, properties: {state: {type: string}, energy_wh: {type: [number, "null"]}}}
+      - op: add_action
+        action:
           name: revoke_credentials
           label: Take Its Way In Away
           permission: write
