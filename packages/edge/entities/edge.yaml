@@ -312,7 +312,8 @@
     - {name: every_minutes, type: int, min: "1", label: Every (Minutes), in_list: true, description: "This often, or at a time of day below"}
     - {name: at_time, type: data, label: At, in_list: true, description: "A time of day, written 08:30"}
     - {name: days, type: data, description: "1 is Monday: 1,2,3,4,5. Every day, if empty"}
-    - {name: offset_minutes, type: int, default: 0, label: Minutes From UTC, description: "The site's time zone: 330 for India"}
+    - {name: time_zone, type: data, label: Time Zone, max_length: 64, description: "The site's time zone by name, as Europe/Berlin: it follows summer time. When empty, Minutes From UTC"}
+    - {name: offset_minutes, type: int, default: 0, label: Minutes From UTC, description: "A fixed offset, used only when no time zone is named: 330 is five and a half hours ahead"}
     - {name: site, type: link, to: Site, in_filter: true}
     - {name: definition, type: link, to: DeviceDefinition, in_filter: true}
     - {name: tag, type: data}
@@ -368,7 +369,7 @@
   module: edge
   title_field: schedule_name
   search_fields: [schedule_name]
-  description: A report that goes out by itself. It runs at a time of day, and each person named gets it by email, attached if the mailer can do that.
+  description: A report that goes out by itself. It runs at a time of day, and each member named gets it by email, attached if the mailer can do that, as they may read it. An address that is nobody here, or someone who may not read every device, gets nothing.
   fields:
     - {name: schedule_name, type: data, required: true, unique: true, in_list: true, max_length: 140}
     - {name: enabled, type: check, default: true, in_list: true, in_filter: true}
@@ -377,7 +378,8 @@
     - {name: days_back, type: int, min: "1", max: "366", default: 7, label: Days Back, description: "How far back it looks when it runs"}
     - {name: at_time, type: data, required: true, default: "07:00", label: At, in_list: true, description: "A time of day, written 08:30"}
     - {name: days, type: data, description: "1 is Monday: 1,2,3,4,5. Every day, if empty"}
-    - {name: offset_minutes, type: int, default: 0, label: Minutes From UTC, description: "The site's time zone: 330 for India"}
+    - {name: time_zone, type: data, label: Time Zone, max_length: 64, description: "The site's time zone by name, as Europe/Berlin: it follows summer time. When empty, Minutes From UTC"}
+    - {name: offset_minutes, type: int, default: 0, label: Minutes From UTC, description: "A fixed offset, used only when no time zone is named: 330 is five and a half hours ahead"}
     - {name: site, type: link, to: Site, in_filter: true}
     - {name: device, type: link, to: Device, in_filter: true, description: "Readings by the hour are of one device"}
     - {name: metric, type: data}
