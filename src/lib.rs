@@ -62,6 +62,7 @@ pub fn register(h: &mut HookRegistry) {
     h.register("EdgeRule", Arc::new(RuleHook));
     h.register("EdgeFlow", Arc::new(FlowHook));
     h.register("EdgeDashboard", Arc::new(BoardHook));
+    h.register("EdgeAlarm", Arc::new(alarms::AlarmHook));
     h.register("EdgeExport", Arc::new(ExportHook));
     h.register("EdgeFirmware", Arc::new(firmware::FirmwareHook));
     h.register("EdgeRollout", Arc::new(firmware::RolloutHook));
@@ -92,6 +93,18 @@ impl DocHook for BoardHook {
             Some(body) => data::check(body).map(drop).map_err(|why| Error::field("body", why)),
             None => Ok(()),
         }
+    }
+
+    async fn action(&self, hc: &mut HookCtx<'_>, name: &str, doc: &Doc, _params: &Value) -> Result<Option<Value>> {
+        let record = id(doc, "id").ok_or_else(|| Error::internal("no id"))?;
+        Ok(Some(match name {
+            "share" => site::share(hc.tx, hc.ctx, record).await?,
+            "unshare" => {
+                site::set_share(hc.tx, hc.ctx, record, None).await?;
+                json!({"shared": false})
+            }
+            _ => return Ok(None),
+        }))
     }
 }
 
@@ -124,10 +137,12 @@ impl DocHook for DefinitionHook {
     }
 
     async fn action(&self, hc: &mut HookCtx<'_>, name: &str, doc: &Doc, _params: &Value) -> Result<Option<Value>> {
-        if name != "publish" {
-            return Ok(None);
-        }
         let record = id(doc, "id").ok_or_else(|| Error::internal("no id"))?;
+        match name {
+            "publish" => {}
+            "allow_joining" | "stop_joining" => return Ok(Some(site::allow_joining(hc.tx, hc.ctx, record, name == "allow_joining").await?)),
+            _ => return Ok(None),
+        }
         let body = s(doc, "body").unwrap_or_default();
         let revision = doc.get("revision").and_then(Value::as_i64).unwrap_or(0) + 1;
         ferrum_edge_contract::driver::parse(body).map_err(|why| Error::field("body", why))?;

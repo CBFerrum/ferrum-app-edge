@@ -68,6 +68,7 @@ use ferrum_domain::util::sys;
 use ferrum_edge_contract::driver;
 use ferrum_edge_contract::edge::{ConfigRequest, ConfigResponse};
 use ferrum_edge_contract::flow;
+use ferrum_kernel::capability::{Invocation, PRODUCTION};
 use ferrum_kernel::{Ctx, Doc, Error, Kernel, Result, Site, SiteRequest, SiteResponse, audit};
 use ferrum_ops::commands::{self, Issuer, NewCommand};
 use ferrum_ops::contract::telemetry::{Class, Quality};
@@ -100,6 +101,21 @@ fn may(ctx: &Ctx, roles: &[&str]) -> Result<()> {
         return Ok(());
     }
     Err(Error::Forbidden(format!("this takes one of: {}", roles.join(", "))))
+}
+
+/// A screen's change goes through the same declared operation an agent or a program calls, as the person, under
+/// the request's Idempotency-Key, or a key made for this one request.
+async fn through(k: &Kernel, ctx: &Ctx, req: &SiteRequest, capability: &str, id: Uuid, params: Value) -> Result<Value> {
+    // Built field by field: the parity check resolves calls by name, and this crate's gateway has many a `new`.
+    // A Value answers Null for a header that is not there (a Map would panic).
+    let key = match &Value::Object(req.headers.clone())["idempotency-key"] {
+        Value::String(key) if (8..=200).contains(&key.len()) => key.clone(),
+        Value::Null => Uuid::now_v7().to_string(),
+        _ => return Err(Error::invalid("send an Idempotency-Key of 8 to 200 characters")),
+    };
+    let input = json!({"id": id, "params": params});
+    let inv = Invocation { capability: capability.into(), version: None, input, effect_key: Some(key), environment: PRODUCTION.into() };
+    Ok(k.invoke(ctx, inv).await?.result)
 }
 
 fn ok(v: Value) -> SiteResponse {
@@ -385,22 +401,21 @@ async fn revoke(k: &Kernel, ctx: &Ctx, id: Uuid, kind: Option<&str>) -> Result<V
 
 /// Lets devices of a definition add themselves, with a key and secret every one of them holds, or
 /// stops that. The secret is shown once.
-async fn allow_joining(k: &Kernel, ctx: &Ctx, id: Uuid, allow: bool) -> Result<Value> {
+/// `DeviceDefinition.allow_joining` and `stop_joining`, in the gate's transaction.
+pub(crate) async fn allow_joining(tx: &mut ferrum_kernel::Tx, ctx: &Ctx, id: Uuid, allow: bool) -> Result<Value> {
     let (key, secret) = (allow.then(new_secret), allow.then(new_secret));
-    let mut tx = k.db.tenant_tx(ctx.tenant).await?;
     let done = sqlx::query("update e_device_definition set provision_key = $3, provision_hash = $4 where tenant_id = $1 and id = $2")
         .bind(ctx.tenant)
         .bind(id)
         .bind(&key)
         .bind(secret.as_deref().map(token_hash))
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?
         .rows_affected();
     if done == 0 {
         return Err(Error::NotFound("definition".into()));
     }
-    audit::record(&mut tx, ctx, "DeviceDefinition", id, if allow { "edge.joining_allowed" } else { "edge.joining_stopped" }, None, json!({})).await?;
-    tx.commit().await?;
+    audit::record(tx, ctx, "DeviceDefinition", id, if allow { "edge.joining_allowed" } else { "edge.joining_stopped" }, None, json!({})).await?;
     Ok(json!({"key": key, "secret": secret}))
 }
 
@@ -483,30 +498,30 @@ async fn alarm_list(k: &Kernel, ctx: &Ctx, all: bool) -> Result<Value> {
 /// definition, so anything a definition can read can be drawn.
 /// A link to a dashboard for people with no account. Only its hash is kept, so the link is shown once,
 /// and a new one ends the old one.
-async fn share(k: &Kernel, ctx: &Ctx, id: Uuid) -> Result<Value> {
+/// `EdgeDashboard.share`, in the gate's transaction.
+pub(crate) async fn share(tx: &mut ferrum_kernel::Tx, ctx: &Ctx, id: Uuid) -> Result<Value> {
     let mut raw = [0u8; 24];
     rand::rng().fill_bytes(&mut raw);
     let token = hex::encode(raw);
-    set_share(k, ctx, id, Some(&token_hash(&token))).await?;
+    set_share(tx, ctx, id, Some(&token_hash(&token))).await?;
     Ok(json!({"token": token}))
 }
 
-async fn set_share(k: &Kernel, ctx: &Ctx, id: Uuid, hash: Option<&str>) -> Result<()> {
-    let mut tx = k.db.tenant_tx(ctx.tenant).await?;
+/// `EdgeDashboard.unshare` with no hash.
+pub(crate) async fn set_share(tx: &mut ferrum_kernel::Tx, ctx: &Ctx, id: Uuid, hash: Option<&str>) -> Result<()> {
     let done = sqlx::query(
         "update e_edge_dashboard set shared_hash = $3, shared_at = case when $3::text is null then null else now() end where tenant_id = $1 and id = $2",
     )
     .bind(ctx.tenant)
     .bind(id)
     .bind(hash)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?
     .rows_affected();
     if done == 0 {
         return Err(Error::NotFound("dashboard".into()));
     }
-    audit::record(&mut tx, ctx, "EdgeDashboard", id, if hash.is_some() { "edge.board_shared" } else { "edge.board_unshared" }, None, json!({})).await?;
-    tx.commit().await?;
+    audit::record(tx, ctx, "EdgeDashboard", id, if hash.is_some() { "edge.board_shared" } else { "edge.board_unshared" }, None, json!({})).await?;
     Ok(())
 }
 
@@ -715,15 +730,8 @@ async fn signed_in(k: &Kernel, ctx: &Ctx, req: &SiteRequest) -> Result<SiteRespo
             let plan = crate::data::plan(&board, b["vars"].as_object().unwrap_or(&Map::new()), b["last_secs"].as_i64().unwrap_or(3600));
             crate::data::board(k, ctx, &plan).await?
         }
-        ("POST", ["boards", id, "share"]) => {
-            may(ctx, ENGINEER)?;
-            share(k, ctx, uuid(id)?).await?
-        }
-        ("DELETE", ["boards", id, "share"]) => {
-            may(ctx, ENGINEER)?;
-            set_share(k, ctx, uuid(id)?, None).await?;
-            json!({"shared": false})
-        }
+        ("POST", ["boards", id, "share"]) => through(k, ctx, req, "edge.edge_dashboard.share", uuid(id)?, json!({})).await?,
+        ("DELETE", ["boards", id, "share"]) => through(k, ctx, req, "edge.edge_dashboard.unshare", uuid(id)?, json!({})).await?,
         ("PUT", ["devices", id, "desired"]) => {
             may(ctx, READ)?;
             let b = body(req)?;
@@ -734,14 +742,8 @@ async fn signed_in(k: &Kernel, ctx: &Ctx, req: &SiteRequest) -> Result<SiteRespo
             may(ctx, ENGINEER)?;
             new_token(k, ctx, uuid(id)?).await?
         }
-        ("POST", ["definitions", id, "provisioning"]) => {
-            may(ctx, ENGINEER)?;
-            allow_joining(k, ctx, uuid(id)?, true).await?
-        }
-        ("DELETE", ["definitions", id, "provisioning"]) => {
-            may(ctx, ENGINEER)?;
-            allow_joining(k, ctx, uuid(id)?, false).await?
-        }
+        ("POST", ["definitions", id, "provisioning"]) => through(k, ctx, req, "edge.device_definition.allow_joining", uuid(id)?, json!({})).await?,
+        ("DELETE", ["definitions", id, "provisioning"]) => through(k, ctx, req, "edge.device_definition.stop_joining", uuid(id)?, json!({})).await?,
         ("GET", ["devices", id, "connection"]) => {
             may(ctx, READ)?;
             connection(k, ctx, uuid(id)?).await?
@@ -758,31 +760,14 @@ async fn signed_in(k: &Kernel, ctx: &Ctx, req: &SiteRequest) -> Result<SiteRespo
             may(ctx, ENGINEER)?;
             claim(k, ctx, &body(req)?).await?
         }
-        ("POST", ["alarms", id, "acknowledge"]) => {
-            may(ctx, ENGINEER)?;
-            let b = body(req)?;
-            crate::alarms::acknowledge(k, ctx, uuid(id)?, b["note"].as_str()).await?
-        }
-        ("POST", ["alarms", id, "clear"]) => {
-            may(ctx, ENGINEER)?;
-            crate::alarms::clear(k, ctx, uuid(id)?, body(req)?["note"].as_str()).await?
-        }
-        ("POST", ["alarms", id, "assign"]) => {
-            may(ctx, ENGINEER)?;
-            let user = match body(req)?["user"].as_str() {
-                Some(u) => Some(uuid(u)?),
-                None => None,
-            };
-            crate::alarms::assign(k, ctx, uuid(id)?, user).await?
-        }
+        ("POST", ["alarms", id, "acknowledge"]) => through(k, ctx, req, "edge.edge_alarm.acknowledge", uuid(id)?, json!({"note": body(req)?["note"]})).await?,
+        ("POST", ["alarms", id, "clear"]) => through(k, ctx, req, "edge.edge_alarm.clear", uuid(id)?, json!({"note": body(req)?["note"]})).await?,
+        ("POST", ["alarms", id, "assign"]) => through(k, ctx, req, "edge.edge_alarm.assign", uuid(id)?, json!({"user": body(req)?["user"]})).await?,
         ("POST", ["alarms", id, "shelve"]) => {
-            may(ctx, ENGINEER)?;
-            crate::alarms::shelve(k, ctx, uuid(id)?, body(req)?["minutes"].as_i64().unwrap_or(0)).await?
+            let minutes = body(req)?["minutes"].as_i64().unwrap_or(0);
+            through(k, ctx, req, "edge.edge_alarm.shelve", uuid(id)?, json!({"minutes": minutes})).await?
         }
-        ("POST", ["alarms", id, "note"]) => {
-            may(ctx, ENGINEER)?;
-            crate::alarms::comment(k, ctx, uuid(id)?, body(req)?["text"].as_str()).await?
-        }
+        ("POST", ["alarms", id, "note"]) => through(k, ctx, req, "edge.edge_alarm.comment", uuid(id)?, json!({"text": body(req)?["text"]})).await?,
         ("GET", ["alarms", id]) => {
             may(ctx, READ)?;
             crate::alarms::detail(k, ctx, uuid(id)?).await?

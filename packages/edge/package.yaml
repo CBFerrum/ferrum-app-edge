@@ -58,7 +58,7 @@ roles:
       - {entity: DeviceDefinition, read: true, write: true, create: true, delete: true, export: true, import: true}
       - {entity: EdgeRule, read: true, write: true, create: true, delete: true, export: true, import: true}
       - {entity: EdgeFlow, read: true, write: true, create: true, delete: true, export: true, import: true}
-      - {entity: EdgeAlarm, read: true, export: true}
+      - {entity: EdgeAlarm, read: true, write: true, export: true}
       - {entity: EdgeCondition, read: true, export: true}
       - {entity: EdgeExport, read: true, write: true, create: true, delete: true}
       - {entity: EdgeRelease, read: true, write: true, create: true}

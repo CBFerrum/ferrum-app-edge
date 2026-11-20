@@ -19,6 +19,13 @@
     - {name: publish, label: Publish, permission: write,
        contract: {effect: transactional_action, completion: "The body is checked and becomes the published revision, one higher, that gateways are sent at their next config pull; an audit entry says who, committed with this receipt",
                   returns: {type: object, properties: {revision: {type: integer}}}}}
+    - {name: allow_joining, label: Let Devices Add Themselves, permission: write,
+       contract: {effect: transactional_action, completion: "A new key and secret are made with which devices of this definition add themselves; only the secret's hash is kept and any pair before stops working, committed with this receipt. The secret is in this answer only",
+                  answer_once: {fields: [secret], then: "Run it again for a new pair: the one before stops working"},
+                  returns: {type: object, properties: {key: {type: string}, secret: {type: string}}}}}
+    - {name: stop_joining, label: Stop Devices Adding Themselves, permission: write,
+       contract: {effect: transactional_action, completion: "No device can add itself with this definition's key any more, committed with this receipt",
+                  returns: {type: object, properties: {key: {type: "null"}, secret: {type: "null"}}}}}
   list: {columns: [definition_name, status, revision], sort: definition_name asc}
 
 - name: EdgeRule
@@ -127,6 +134,27 @@
     - {name: acknowledged_by, type: data, read_only: true}
     - {name: acknowledged_at, type: datetime, read_only: true}
     - {name: note, type: text, read_only: true}
+  actions:
+    - {name: acknowledge, label: Acknowledge, permission: write, condition: "doc.status == 'Active'",
+       params: [{name: note, label: Note, type: text, description: "What you found or are doing, on its timeline"}],
+       contract: {effect: transactional_action, completion: "An Active alarm is Acknowledged by the caller, its pending notices stand down and those who follow it are told, committed with this receipt",
+                  returns: {type: object, properties: {status: {type: string}}}}}
+    - {name: clear, label: Close It, permission: write, condition: "doc.status != 'Cleared'",
+       params: [{name: note, label: Why, type: text, required: true, description: "Why it can be closed with nothing reporting that it went"}],
+       contract: {effect: transactional_action, completion: "The alarm is Cleared by hand with who and why on its timeline, its notices stand down and those who follow it are told, committed with this receipt",
+                  returns: {type: object, properties: {status: {type: string}}}}}
+    - {name: assign, label: Assign, permission: write,
+       params: [{name: user, label: To, type: data, description: "The id of a person in this workspace; empty to take it off everyone"}],
+       contract: {effect: transactional_action, completion: "The alarm is assigned to that person, or to nobody, on its timeline; the person is told in the app, committed with this receipt",
+                  returns: {type: object, properties: {assignee: {type: [string, "null"]}}}}}
+    - {name: shelve, label: Shelve, permission: write, condition: "doc.status != 'Cleared'",
+       params: [{name: minutes, label: For How Many Minutes, type: int, required: true, description: "Nobody is told for this long, at most a week (10080); 0 ends it. It stays raised and on every screen"}],
+       contract: {effect: transactional_action, completion: "Notices about the alarm wait until the time given, or no longer wait, on its timeline, committed with this receipt",
+                  returns: {type: object, properties: {shelved_until: {type: [string, "null"]}}}}}
+    - {name: comment, label: Add a Note, permission: write,
+       params: [{name: text, label: Note, type: text, required: true, description: "At most 4,000 characters"}],
+       contract: {effect: transactional_action, completion: "The words are on the alarm's timeline with who wrote them, committed with this receipt",
+                  returns: {type: object, properties: {noted: {type: boolean}}}}}
   list: {columns: [summary, device, severity, status, raised_at], sort: raised_at desc}
 
 - name: EdgeCondition
@@ -204,6 +232,14 @@
     - {name: shared_hash, type: data, read_only: true, no_copy: true, hidden: true}
     - {name: shared_at, type: datetime, read_only: true, no_copy: true, in_list: true, label: Shared Since}
     - {name: customer, type: link, to: EdgeCustomer, in_list: true, in_filter: true, description: "Whose people see this one in the workspace's portal"}
+  actions:
+    - {name: share, label: Share by Link, permission: write,
+       contract: {effect: transactional_action, completion: "A new link for anyone is made and only its hash kept; the link before it stops working, committed with this receipt. The token is in this answer only",
+                  answer_once: {fields: [token], then: "Share it again for a new link: the one before stops working"},
+                  returns: {type: object, properties: {token: {type: string}}}}}
+    - {name: unshare, label: Stop Sharing, permission: write,
+       contract: {effect: transactional_action, completion: "The dashboard has no link: the last one stops working, committed with this receipt",
+                  returns: {type: object, properties: {shared: {type: boolean}}}}}
   list: {columns: [dashboard_name, description, customer, shared_at], sort: dashboard_name asc}
 
 - name: EdgeNotifyStep
