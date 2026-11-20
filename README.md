@@ -50,7 +50,7 @@ Ferrum coordinates equipment and does not control it. Motion, machine sequencing
 | 👥 Roles | 3: Edge Viewer, Edge Engineer, Edge Reviewer |
 | 📊 Reports | 3: Device Availability, Alarm History, Readings by the Hour |
 | 📣 Events | 4: Edge condition opened, held again, cleared, interrupted |
-| 🧩 Templates | 49 definitions to start from, and 2 solutions (Cold rooms, Energy meters) |
+| 🧩 Templates | 50 definitions to start from, and 2 solutions (Cold rooms, Energy meters) |
 | 🔗 Depends on | Ferrum `>=0.4.0, <0.5`; Operations (`ops`) `>=0.1` |
 | 🤝 Works with | Operations (command ledger, identity, telemetry), the workspace portal, Ferrum's assistant and MCP |
 | 🌍 Languages | English, Arabic and Hindi (translated by a model, to be reviewed by native speakers) |
@@ -148,7 +148,7 @@ These show a workspace with a simulated plant: gateways, devices, a running flow
 - **Anything else is an external driver.** A process in any language that speaks JSON lines, run only from the gateway's `drivers_dir`. Two examples ship: `drivers/can_bridge.py` and `drivers/ble_bridge.py`.
 - **Try it with nothing attached.** A definition is tried on a sample before it is published; a flow's simulation is required before review.
 - **Secrets stay on the site.** `{secret.x}` in a definition is filled from the gateway's own `secrets`, and a failure never quotes an address that might hold one.
-- **49 templates.** From `modbus-tcp-plc` and `s7-plc` to `vda5050-3`, `open-rmf`, `opentcs`, `rosbridge`, `mir-rest`, `ur-dashboard`, `chirpstack-lorawan`, `ttn-webhook`, `sigfox-callback`, `zigbee2mqtt`, `ocpp-chargers`, `lwm2m-devices` and more. A template is a start, not a promise: none has been tried on the equipment it names.
+- **50 templates.** From `modbus-tcp-plc` and `s7-plc` to `vda5050-3`, `open-rmf`, `opentcs`, `rosbridge`, `mir-rest`, `ur-dashboard`, `chirpstack-lorawan`, `ttn-webhook`, `sigfox-callback`, `zigbee2mqtt`, `ocpp-chargers`, `lwm2m-devices`, `receipt-printer` and more. A template is a start, not a promise: none has been tried on the equipment it names.
 
 ### 📡 Devices that call in
 
@@ -552,7 +552,7 @@ ui/           its own interface (React + Vite), built into ui/dist
 tests/        integration tests against a real PostgreSQL
 contract/     ferrum-edge-contract: definitions, flows and Sparkplug, pure code a simulation and a gateway share
 gateway/      ferrum-site, the gateway: journal, transports, flows, links between servers, a console
-templates/    the 49 definitions to start from
+templates/    the 50 definitions to start from
 solutions/    Cold rooms and Energy meters
 drivers/      two external drivers: CAN and Bluetooth Low Energy
 deploy/       the systemd unit, a starting configuration, Mosquitto beside the gateway

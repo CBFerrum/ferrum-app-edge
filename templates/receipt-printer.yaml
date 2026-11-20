@@ -1,0 +1,11 @@
+# about: A receipt printer on the network: prints the bytes a till made, sent as hex in the command.
+# group: Generic
+# The till lays out the receipt (ESC/POS or whatever the printer speaks) and sends it as
+# `{hex: "..."}`. A raw port proves only that the bytes were sent, so the command says `once`.
+# Each printer's device record says where it is: `connect: tcp://<its address>:9100`.
+name: receipt-printer
+connect: tcp://printer:9100
+commands:
+  receipt.print:
+    hex: "{payload.hex}"
+    once: true
