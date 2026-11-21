@@ -161,7 +161,7 @@ pub async fn shelve(k: &Kernel, ctx: &Ctx, tx: &mut Tx, id: Uuid, minutes: i64) 
     Ok(json!({"shelved_until": until}))
 }
 
-pub async fn comment(k: &Kernel, ctx: &Ctx, tx: &mut Tx, id: Uuid, text: Option<&str>) -> Result<Value> {
+pub async fn comment(ctx: &Ctx, tx: &mut Tx, id: Uuid, text: Option<&str>) -> Result<Value> {
     let text =
         text.map(str::trim).filter(|t| !t.is_empty() && t.len() <= 4000).ok_or_else(|| Error::field("text", "say something, in at most 4,000 characters"))?;
     locked_status(tx, ctx.tenant, id).await?;
@@ -203,7 +203,7 @@ impl ferrum_kernel::DocHook for AlarmHook {
                 let minutes = params.get("minutes").and_then(|m| m.as_i64().or_else(|| m.as_str().and_then(|t| t.parse().ok())));
                 shelve(k, ctx, tx, id, minutes.ok_or_else(|| Error::field("minutes", "say for how long"))?).await?
             }
-            _ => comment(k, ctx, tx, id, text("text")).await?,
+            _ => comment(ctx, tx, id, text("text")).await?,
         }))
     }
 }

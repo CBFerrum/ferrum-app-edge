@@ -1492,7 +1492,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -1582,7 +1582,7 @@ dependencies = [
 [[package]]
 name = "ferrum-apps"
 version = "0.1.0"
-source = "git+https://github.com/CBFerrum/Ferrum?branch=main#19481a89b2b1ce46b58d7e8c07ce74afecc7e96b"
+source = "git+https://github.com/CBFerrum/Ferrum?branch=main#8e8882b1fb3825d4c36db29485c43e7509dc4924"
 dependencies = [
  "base64 0.22.1",
  "ferrum-meta",
@@ -1602,7 +1602,7 @@ dependencies = [
 [[package]]
 name = "ferrum-calc"
 version = "0.1.0"
-source = "git+https://github.com/CBFerrum/Ferrum?branch=main#19481a89b2b1ce46b58d7e8c07ce74afecc7e96b"
+source = "git+https://github.com/CBFerrum/Ferrum?branch=main#8e8882b1fb3825d4c36db29485c43e7509dc4924"
 dependencies = [
  "rust_decimal",
  "serde",
@@ -1613,7 +1613,7 @@ dependencies = [
 [[package]]
 name = "ferrum-domain"
 version = "0.1.0"
-source = "git+https://github.com/CBFerrum/Ferrum?branch=main#19481a89b2b1ce46b58d7e8c07ce74afecc7e96b"
+source = "git+https://github.com/CBFerrum/Ferrum?branch=main#8e8882b1fb3825d4c36db29485c43e7509dc4924"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1648,7 +1648,7 @@ dependencies = [
 [[package]]
 name = "ferrum-kernel"
 version = "0.1.0"
-source = "git+https://github.com/CBFerrum/Ferrum?branch=main#19481a89b2b1ce46b58d7e8c07ce74afecc7e96b"
+source = "git+https://github.com/CBFerrum/Ferrum?branch=main#8e8882b1fb3825d4c36db29485c43e7509dc4924"
 dependencies = [
  "ammonia",
  "argon2",
@@ -1694,7 +1694,7 @@ dependencies = [
 [[package]]
 name = "ferrum-logic"
 version = "0.1.0"
-source = "git+https://github.com/CBFerrum/Ferrum?branch=main#19481a89b2b1ce46b58d7e8c07ce74afecc7e96b"
+source = "git+https://github.com/CBFerrum/Ferrum?branch=main#8e8882b1fb3825d4c36db29485c43e7509dc4924"
 dependencies = [
  "cel",
  "chrono",
@@ -1709,7 +1709,7 @@ dependencies = [
 [[package]]
 name = "ferrum-mcp"
 version = "0.1.0"
-source = "git+https://github.com/CBFerrum/Ferrum?branch=main#19481a89b2b1ce46b58d7e8c07ce74afecc7e96b"
+source = "git+https://github.com/CBFerrum/Ferrum?branch=main#8e8882b1fb3825d4c36db29485c43e7509dc4924"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1727,7 +1727,7 @@ dependencies = [
 [[package]]
 name = "ferrum-meta"
 version = "0.1.0"
-source = "git+https://github.com/CBFerrum/Ferrum?branch=main#19481a89b2b1ce46b58d7e8c07ce74afecc7e96b"
+source = "git+https://github.com/CBFerrum/Ferrum?branch=main#8e8882b1fb3825d4c36db29485c43e7509dc4924"
 dependencies = [
  "cel",
  "chrono",
@@ -1747,7 +1747,7 @@ dependencies = [
 [[package]]
 name = "ferrum-ops"
 version = "0.1.0"
-source = "git+https://github.com/CBFerrum/Ferrum?branch=main#19481a89b2b1ce46b58d7e8c07ce74afecc7e96b"
+source = "git+https://github.com/CBFerrum/Ferrum?branch=main#8e8882b1fb3825d4c36db29485c43e7509dc4924"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1771,7 +1771,7 @@ dependencies = [
 [[package]]
 name = "ferrum-ops-contract"
 version = "0.1.0"
-source = "git+https://github.com/CBFerrum/Ferrum?branch=main#19481a89b2b1ce46b58d7e8c07ce74afecc7e96b"
+source = "git+https://github.com/CBFerrum/Ferrum?branch=main#8e8882b1fb3825d4c36db29485c43e7509dc4924"
 dependencies = [
  "chrono",
  "hex",
@@ -1784,7 +1784,7 @@ dependencies = [
 [[package]]
 name = "ferrum-saml"
 version = "0.1.0"
-source = "git+https://github.com/CBFerrum/Ferrum?branch=main#19481a89b2b1ce46b58d7e8c07ce74afecc7e96b"
+source = "git+https://github.com/CBFerrum/Ferrum?branch=main#8e8882b1fb3825d4c36db29485c43e7509dc4924"
 dependencies = [
  "serde",
 ]
@@ -3141,7 +3141,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -3793,7 +3793,7 @@ dependencies = [
  "quinn-udp",
  "rustc-hash",
  "rustls",
- "socket2 0.6.5",
+ "socket2 0.5.10",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -3831,9 +3831,9 @@ dependencies = [
  "cfg_aliases",
  "libc",
  "once_cell",
- "socket2 0.6.5",
+ "socket2 0.5.10",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4295,7 +4295,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -5958,7 +5958,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
