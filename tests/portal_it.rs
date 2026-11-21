@@ -238,5 +238,5 @@ async fn reporting() {
     .await
     .unwrap();
     tx.commit().await.unwrap();
-    assert_eq!(left, ["ops@x.test"]);
+    assert_eq!(left, ["norole@x.test", "ops@x.test", "someone@else.test"], "only the boss's row goes");
 }

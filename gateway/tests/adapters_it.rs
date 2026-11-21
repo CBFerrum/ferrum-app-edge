@@ -762,7 +762,9 @@ async fn print_command_sends_payload_bytes() {
     let d = defined(include_str!("../../templates/receipt-printer.yaml"), "PRINTER-1", Some(format!("tcp://{address}")));
     let receipt: Vec<u8> = (0..64 * 1024).map(|i| (i % 251) as u8).collect();
     let c = command("receipt.print", json!({"hex": hex::encode(&receipt)}));
-    assert!(matches!(d.dispatch(&c, &device("PRINTER-1"), LEFT).await, Ok(Dispatched::Accepted { .. })));
+    // Nothing reads from a printer, so nothing says when its connection is up: a dispatch before then is not sent,
+    // which makes trying again safe.
+    until("the printer to take it", async || matches!(d.dispatch(&c, &device("PRINTER-1"), LEFT).await, Ok(Dispatched::Accepted { .. }))).await;
     until("the receipt", async || got.lock().unwrap().len() >= receipt.len()).await;
     assert!(*got.lock().unwrap() == receipt, "the bytes the till made, and only those");
     assert!(matches!(d.observe(&c, "PRINTER-1", None).await.unwrap(), Observation::Completed(e) if e["proved"].as_str().unwrap().contains("nothing beyond")));
