@@ -8,7 +8,7 @@
 <br>
 
 [![CI](https://github.com/CBFerrum/ferrum-app-edge/actions/workflows/ci.yml/badge.svg)](https://github.com/CBFerrum/ferrum-app-edge/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-0.7.0-0369a1?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.8.0-0369a1?style=flat-square)](CHANGELOG.md)
 [![Licence: AGPL-3.0](https://img.shields.io/badge/licence-AGPL--3.0-blue?style=flat-square)](LICENSE)
 [![Ferrum platform](https://img.shields.io/badge/runs%20on-Ferrum-2f5bea?style=flat-square)](https://github.com/CBFerrum/Ferrum)
 ![Rust](https://img.shields.io/badge/Rust-server%20and%20gateway-b7410e?style=flat-square&logo=rust)
@@ -414,6 +414,7 @@ Notes: 🟡 for Ferrum means partly or by an external driver (machine learning r
 
 ### ✅ Recently shipped
 
+- [x] **0.8.0** Every action carries a contract and the pressed routes are declared operations (alarms, dashboard links, device ways in, claims, charging settlement, bulk asks, import, install); a shared dashboard link serves a signed-in person; a receipt-printer template; a report reaches each member as they may read it, at the site's own hour.
 - [x] **0.7.0**: Upkeep runs one workspace at a time, on whichever replica is free.
 - [x] **0.6.8** Asking equipment is the ledger's to allow, device by device; a members-only site shows nothing of itself, by list or by id, and its devices are not chosen or reached by a rollout, for anyone it does not list; an administrator settles a charging session only with the role.
 - [x] **0.6.7** `docs/parity.md` says what a plain test run proves and which rows need real software; `EDGE_REAL_SOFTWARE=1` makes a missing service fail a test instead of skipping it.
