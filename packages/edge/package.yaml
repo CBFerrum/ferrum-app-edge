@@ -5,6 +5,9 @@ description: Device definitions, edge rules and flows, alarms, exports and relea
 depends: [ops]
 field_prefix: edge_
 
+# What an agent's call is (AG-4): none of IoT Edge's tables holds an amount of money.
+plain_tables: [edge_attribute, edge_event, edge_gateway, edge_stranger, edge_alarm_note, edge_notice, edge_flow_trace, edge_flow_state, edge_flow_version, edge_rollout_device, edge_charging_session, edge_charging_reading, edge_condition_evidence]
+
 modules:
   - name: edge
     label: IoT Edge
@@ -40,6 +43,7 @@ overlays:
             - {name: username, label: MQTT User, type: data}
             - {name: certificate, label: Certificate, type: text, description: "The certificate in PEM, or its SHA-256 fingerprint; never a private key"}
           contract:
+            agent: {money: false, destructive: false, decides: true}
             effect: transactional_action
             completion: "The device has a new way of proving who it is, replacing the one of that kind before; only a hash is kept, and its gateway ends connections made with the old one at its next exchange. Takes Edge Engineer. Committed with this receipt; a token or password is in this answer only"
             answer_once: {fields: [token, password], then: "Give it a new one: the one before stops working"}
@@ -54,6 +58,7 @@ overlays:
             - {name: code, label: Device Code, type: data, required: true}
             - {name: secret, label: Claim Secret, type: data, required: true, secret: true, description: "The secret the device said it can be claimed with, while it is offered"}
           contract:
+            agent: {money: false, destructive: false, decides: true}
             effect: transactional_action
             completion: "A device offering that secret, in time, is shown to be held: an Imported one becomes Claimed, and the audit says who. Any mistake gets one answer, which says nothing about which devices exist. Takes Edge Engineer. Committed with this receipt"
             returns: {type: object, properties: {device: {type: string, format: uuid, "x-ferrum-link": Device}}}
@@ -70,6 +75,7 @@ overlays:
             - {name: kind, label: Kind, type: data, description: "Machine when empty"}
             - {name: definition, label: Definition, type: link, to: DeviceDefinition}
           contract:
+            agent: {money: false, destructive: false, decides: true}
             effect: transactional_action
             completion: "A device record is made at the gateway's site, behind that gateway, and the stranger is no longer listed. Takes Edge Engineer. Committed with this receipt"
             returns: {type: object, properties: {id: {type: string, format: uuid, "x-ferrum-link": Device}}}
@@ -84,6 +90,7 @@ overlays:
             - {name: energy_wh, label: Energy (Wh), type: decimal, description: "A figure you stand behind instead of what the evidence gave; needs a note"}
             - {name: note, label: Why, type: text}
           contract:
+            agent: {money: false, destructive: false, decides: true}
             effect: transactional_action
             completion: "A stopped session of this charger is settled once: clean evidence on the caller's word, anything else only with their figure and why, kept on the session and the audit. Takes Edge Engineer or Ops Manager (an administrator too only with one of them). Committed with this receipt"
             returns: {type: object, properties: {state: {type: string}, energy_wh: {type: [number, "null"]}}}
@@ -95,6 +102,7 @@ overlays:
           params:
             - {name: kind, label: Kind, type: select, options: [token, password, certificate], description: "One way of proving who it is; every way when empty"}
           contract:
+            agent: {money: false, destructive: true, decides: false}
             effect: transactional_action
             completion: "The device can no longer prove who it is that way (or any way); its gateway ends such connections at its next exchange. Takes Edge Engineer. Committed with this receipt"
             returns: {type: object, properties: {revoked: {type: boolean}}}
@@ -107,6 +115,7 @@ overlays:
             - {name: key, label: Setting, type: data, required: true, description: "Which attribute, as its definition names it (it asks for `set.{setting}`)"}
             - {name: value, label: Value, type: text, description: "What it should be, as JSON: 40, true or \"on\""}
           contract:
+            agent: {money: false, destructive: false, decides: true}
             effect: transactional_action
             completion: "The setting is wanted at that value and a command asks the device for it through the ledger, which asks for the dispatch role and a site open to the caller; it stays out of step until the device reports the value. Committed with this receipt"
             returns: {type: object, properties: {command: {type: string, format: uuid}, state: {type: string}}}
@@ -120,6 +129,7 @@ overlays:
             - {name: csv, label: CSV, type: text, required: true, description: "A heading line naming the columns, code and name at least (kind, site, gateway, definition, tags, address if wanted), then one device a line"}
             - {name: tokens, label: Give Each an Access Token, type: check}
           contract:
+            agent: {money: false, destructive: false, decides: false}
             effect: transactional_action
             completion: "Each line becomes a device on its own: one that cannot says why and the rest go on. With tokens, each new device gets an access token, shown once. Takes Edge Engineer. At most 5000 lines"
             answer_once: {fields: [tokens], then: "Give each device a new one"}
@@ -134,6 +144,7 @@ overlays:
             - {name: name, label: Solution, type: data, description: "One that comes with this app"}
             - {name: bundle, label: Bundle, type: text, description: "Or a bundle exported elsewhere, as JSON"}
           contract:
+            agent: {money: false, destructive: false, decides: false}
             effect: transactional_action
             completion: "The definitions, flows, dashboards and rules of the solution are added as drafts under the caller's own rights, each its own record; one that is already there is left. Takes Edge Engineer"
             returns: {type: object, properties: {items: {type: array, items: {type: object}}}}
