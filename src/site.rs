@@ -122,6 +122,25 @@ async fn through(k: &Kernel, ctx: &Ctx, req: &SiteRequest, capability: &str, id:
     Ok(k.invoke(ctx, inv).await?.result)
 }
 
+/// A parameter that is any JSON value is given as its text (the platform's parameters are one plain value each): the
+/// route turns a value into text with this, and an empty or missing one is left out.
+fn as_text(v: &Value) -> Value {
+    if v.is_null() { Value::Null } else { Value::String(v.to_string()) }
+}
+
+/// What [`as_text`] made, read back. Missing is null.
+fn json_param(params: &Value, name: &str) -> Result<Value> {
+    match params[name].as_str().map(str::trim).filter(|t| !t.is_empty()) {
+        None => Ok(Value::Null),
+        Some(text) => serde_json::from_str(text).map_err(|e| Error::field(name, format!("it is not JSON: {e}"))),
+    }
+}
+
+/// Parameters without the ones left out, for a route that passes what it was given.
+fn given(items: Vec<(&str, Value)>) -> Value {
+    Value::Object(items.into_iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k.to_string(), v)).collect())
+}
+
 fn ok(v: Value) -> SiteResponse {
     SiteResponse::json(200, &v)
 }
@@ -275,6 +294,13 @@ async fn device(k: &Kernel, ctx: &Ctx, id: Uuid) -> Result<Value> {
 /// the route checks one asked for by id, and a bulk ask chooses only those.
 pub async fn desire(k: &Kernel, ctx: &Ctx, id: Uuid, key: &str, value: &Value) -> Result<Value> {
     let mut tx = k.db.tenant_tx(ctx.tenant).await?;
+    let done = desire_in(&mut tx, ctx, id, key, value).await?;
+    tx.commit().await?;
+    Ok(done)
+}
+
+/// The same, in a transaction someone else commits (the gate's, for `Device.set_desired`).
+pub async fn desire_in(tx: &mut ferrum_kernel::Tx, ctx: &Ctx, id: Uuid, key: &str, value: &Value) -> Result<Value> {
     sqlx::query(
         "insert into edge_attribute (tenant_id, device_id, key, desired, desired_at, desired_by) values ($1, $2, $3, $4, now(), $5) \
          on conflict (tenant_id, device_id, key) do update set desired = excluded.desired, desired_at = excluded.desired_at, desired_by = excluded.desired_by",
@@ -284,10 +310,10 @@ pub async fn desire(k: &Kernel, ctx: &Ctx, id: Uuid, key: &str, value: &Value) -
     .bind(key)
     .bind(value)
     .bind(&ctx.email)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
     let issued = commands::issue(
-        &mut tx,
+        tx,
         ctx,
         NewCommand {
             target: id,
@@ -300,7 +326,6 @@ pub async fn desire(k: &Kernel, ctx: &Ctx, id: Uuid, key: &str, value: &Value) -
         },
     )
     .await?;
-    tx.commit().await?;
     Ok(json!({"command": issued.id, "state": issued.state.as_str()}))
 }
 
@@ -409,14 +434,21 @@ impl ferrum_kernel::DocHook for DeviceHook {
     }
 
     async fn collection(&self, hc: &mut ferrum_kernel::HookCtx<'_>, name: &str, params: &Value) -> Result<Option<Value>> {
-        Self::claims(hc, name, params).await
+        match name {
+            "claim_device" | "claim_stranger" => Self::claims(hc, name, params).await,
+            "ask_devices" | "set_devices" | "import_devices" | "install_solution" => Self::bulk(hc, name, params).await,
+            _ => Ok(None),
+        }
     }
 
     async fn action(&self, hc: &mut ferrum_kernel::HookCtx<'_>, name: &str, doc: &Doc, params: &Value) -> Result<Option<Value>> {
-        if !["issue_credentials", "revoke_credentials", "settle_charging"].contains(&name) {
+        if !["issue_credentials", "revoke_credentials", "settle_charging", "set_desired"].contains(&name) {
             return Ok(None);
         }
-        may(hc.ctx, if name == "settle_charging" { SETTLE } else { ENGINEER })?;
+        // Asking a device for a setting is the ledger's to allow (it asks for the dispatch role), as the route always left it.
+        if name != "set_desired" {
+            may(hc.ctx, if name == "settle_charging" { SETTLE } else { ENGINEER })?;
+        }
         let id = ferrum_domain::util::id(doc, "id").ok_or_else(|| Error::internal("no id"))?;
         ferrum_ops::site::device_site(hc.kernel, hc.ctx, id).await?;
         Ok(Some(match name {
@@ -434,6 +466,11 @@ impl ferrum_kernel::DocHook for DeviceHook {
                 };
                 crate::charging::settle(hc.ctx, hc.tx, id, session, s).await?
             }
+            "set_desired" => {
+                let key =
+                    params["key"].as_str().map(str::trim).filter(|k| !k.is_empty() && k.len() <= 200).ok_or_else(|| Error::field("key", "which attribute?"))?;
+                desire_in(hc.tx, hc.ctx, id, key, &json_param(params, "value")?).await?
+            }
             "issue_credentials" => credentials(hc.kernel, hc.ctx, hc.tx, id, params).await?,
             _ => revoke(hc.kernel, hc.ctx, hc.tx, id, params["kind"].as_str().filter(|k| !k.is_empty())).await?,
         }))
@@ -441,6 +478,35 @@ impl ferrum_kernel::DocHook for DeviceHook {
 }
 
 impl DeviceHook {
+    /// Many at once: each device or row is its own transaction (one that cannot says why and the rest go on), so these
+    /// use the kernel and not the gate's transaction. Asking is the ledger's to allow, device by device; importing and
+    /// installing are Edge Engineer's, as the routes took.
+    async fn bulk(hc: &mut ferrum_kernel::HookCtx<'_>, name: &str, params: &Value) -> Result<Option<Value>> {
+        let (k, ctx) = (hc.kernel, hc.ctx);
+        Ok(Some(match name {
+            "ask_devices" => {
+                let b = json!({"select": json_param(params, "select")?, "operation": params["operation"], "payload": json_param(params, "payload")?, "expires_in_secs": params["expires_in_secs"]});
+                fleet::command(k, ctx, &b).await?
+            }
+            "set_devices" => {
+                let b = json!({"select": json_param(params, "select")?, "key": params["key"], "value": json_param(params, "value")?});
+                fleet::desire(k, ctx, &b).await?
+            }
+            "import_devices" => {
+                may(ctx, ENGINEER)?;
+                fleet::import(k, ctx, &json!({"csv": params["csv"], "tokens": params["tokens"]})).await?
+            }
+            _ => {
+                may(ctx, ENGINEER)?;
+                let bundle = match params["name"].as_str().filter(|n| !n.is_empty()) {
+                    Some(name) => crate::bundles::shipped().into_iter().find(|s| s.name == name).ok_or_else(|| Error::NotFound(format!("solution {name}")))?,
+                    None => serde_json::from_value(json_param(params, "bundle")?).map_err(|e| Error::invalid(format!("that bundle: {e}")))?,
+                };
+                crate::bundles::install(k, ctx, &bundle).await?
+            }
+        }))
+    }
+
     /// `Device.claim_device` and `claim_stranger`: no record yet, Edge Engineer as the routes took.
     async fn claims(hc: &mut ferrum_kernel::HookCtx<'_>, name: &str, params: &Value) -> Result<Option<Value>> {
         if !["claim_device", "claim_stranger"].contains(&name) {
@@ -692,13 +758,9 @@ async fn signed_in(k: &Kernel, ctx: &Ctx, req: &SiteRequest) -> Result<SiteRespo
             json!({"solutions": crate::bundles::shipped()})
         }
         ("POST", ["solutions", "install"]) => {
-            may(ctx, ENGINEER)?;
             let b = body(req)?;
-            let bundle = match b["name"].as_str() {
-                Some(name) => crate::bundles::shipped().into_iter().find(|s| s.name == name).ok_or_else(|| Error::NotFound(format!("solution {name}")))?,
-                None => serde_json::from_value(b["bundle"].clone()).map_err(|e| Error::invalid(format!("that bundle: {e}")))?,
-            };
-            crate::bundles::install(k, ctx, &bundle).await?
+            through(k, ctx, req, "edge.device.install_solution", None::<Uuid>, given(vec![("name", b["name"].clone()), ("bundle", as_text(&b["bundle"]))]))
+                .await?
         }
         ("GET", ["solutions", "export"]) => {
             may(ctx, ENGINEER)?;
@@ -759,16 +821,23 @@ async fn signed_in(k: &Kernel, ctx: &Ctx, req: &SiteRequest) -> Result<SiteRespo
             fleet::availability(k, ctx, uuid(id)?, req.query.get("days").and_then(Value::as_str).and_then(|d| d.parse().ok()).unwrap_or(7)).await?
         }
         ("POST", ["devices", "import"]) => {
-            may(ctx, ENGINEER)?;
-            fleet::import(k, ctx, &body(req)?).await?
+            let b = body(req)?;
+            through(k, ctx, req, "edge.device.import_devices", None::<Uuid>, given(vec![("csv", b["csv"].clone()), ("tokens", b["tokens"].clone())])).await?
         }
         ("POST", ["fleet", "command"]) => {
-            may(ctx, READ)?;
-            fleet::command(k, ctx, &body(req)?).await?
+            let b = body(req)?;
+            let asks = vec![
+                ("select", as_text(&b["select"])),
+                ("operation", b["operation"].clone()),
+                ("payload", as_text(&b["payload"])),
+                ("expires_in_secs", b["expires_in_secs"].clone()),
+            ];
+            through(k, ctx, req, "edge.device.ask_devices", None::<Uuid>, given(asks)).await?
         }
         ("POST", ["fleet", "desired"]) => {
-            may(ctx, READ)?;
-            fleet::desire(k, ctx, &body(req)?).await?
+            let b = body(req)?;
+            let sets = vec![("select", as_text(&b["select"])), ("key", b["key"].clone()), ("value", as_text(&b["value"]))];
+            through(k, ctx, req, "edge.device.set_devices", None::<Uuid>, given(sets)).await?
         }
         ("GET", ["alarms"]) => {
             may(ctx, READ)?;
@@ -792,10 +861,8 @@ async fn signed_in(k: &Kernel, ctx: &Ctx, req: &SiteRequest) -> Result<SiteRespo
         ("POST", ["boards", id, "share"]) => through(k, ctx, req, "edge.edge_dashboard.share", uuid(id)?, json!({})).await?,
         ("DELETE", ["boards", id, "share"]) => through(k, ctx, req, "edge.edge_dashboard.unshare", uuid(id)?, json!({})).await?,
         ("PUT", ["devices", id, "desired"]) => {
-            may(ctx, READ)?;
             let b = body(req)?;
-            let key = b["key"].as_str().filter(|k| !k.is_empty() && k.len() <= 200).ok_or_else(|| Error::field("key", "which attribute?"))?;
-            desire(k, ctx, uuid(id)?, key, &b["value"]).await?
+            through(k, ctx, req, "edge.device.set_desired", uuid(id)?, given(vec![("key", b["key"].clone()), ("value", as_text(&b["value"]))])).await?
         }
         ("POST", ["devices", id, "token"]) => through(k, ctx, req, "edge.device.issue_credentials", uuid(id)?, json!({"kind": "token"})).await?,
         ("POST", ["definitions", id, "provisioning"]) => through(k, ctx, req, "edge.device_definition.allow_joining", uuid(id)?, json!({})).await?,

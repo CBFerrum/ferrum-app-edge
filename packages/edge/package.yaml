@@ -98,6 +98,74 @@ overlays:
             effect: transactional_action
             completion: "The device can no longer prove who it is that way (or any way); its gateway ends such connections at its next exchange. Takes Edge Engineer. Committed with this receipt"
             returns: {type: object, properties: {revoked: {type: boolean}}}
+      - op: add_action
+        action:
+          name: set_desired
+          label: Ask for a Setting
+          permission: read
+          params:
+            - {name: key, label: Setting, type: data, required: true, description: "Which attribute, as its definition names it (it asks for `set.{setting}`)"}
+            - {name: value, label: Value, type: text, description: "What it should be, as JSON: 40, true or \"on\""}
+          contract:
+            effect: transactional_action
+            completion: "The setting is wanted at that value and a command asks the device for it through the ledger, which asks for the dispatch role and a site open to the caller; it stays out of step until the device reports the value. Committed with this receipt"
+            returns: {type: object, properties: {command: {type: string, format: uuid}, state: {type: string}}}
+      - op: add_action
+        action:
+          name: ask_devices
+          label: Ask Many Devices
+          permission: read
+          collection: true
+          params:
+            - {name: select, label: Which Devices, type: text, required: true, description: "As JSON: {ids?, q?, site?, definition?, tag?, asset?, related?}; at least one"}
+            - {name: operation, label: Operation, type: data, required: true, description: "What to ask for, as the definition names it"}
+            - {name: payload, label: Payload, type: text, description: "Its arguments, as JSON"}
+            - {name: expires_in_secs, label: Valid For (Seconds), type: int, description: "10 to 86400; 3600 when empty"}
+          contract:
+            effect: transactional_action
+            completion: "One command each for the devices chosen, through the ledger, which asks for the dispatch role and an open site for each; a device that cannot says why and the rest go on, each in its own transaction. At most 500 devices"
+            returns: {type: object, properties: {batch: {type: string, format: uuid}, outcomes: {type: array, items: {type: object}}}}
+      - op: add_action
+        action:
+          name: set_devices
+          label: Ask Many Devices for a Setting
+          permission: read
+          collection: true
+          params:
+            - {name: select, label: Which Devices, type: text, required: true, description: "As JSON, as for asking many devices"}
+            - {name: key, label: Setting, type: data, required: true}
+            - {name: value, label: Value, type: text, description: "As JSON"}
+          contract:
+            effect: transactional_action
+            completion: "The same as asking one device for a setting, for each device chosen, each in its own transaction; one that cannot says why and the rest go on"
+            returns: {type: object, properties: {outcomes: {type: array, items: {type: object}}}}
+      - op: add_action
+        action:
+          name: import_devices
+          label: Import Devices
+          permission: create
+          collection: true
+          params:
+            - {name: csv, label: CSV, type: text, required: true, description: "A heading line naming the columns, code and name at least (kind, site, gateway, definition, tags, address if wanted), then one device a line"}
+            - {name: tokens, label: Give Each an Access Token, type: check}
+          contract:
+            effect: transactional_action
+            completion: "Each line becomes a device on its own: one that cannot says why and the rest go on. With tokens, each new device gets an access token, shown once. Takes Edge Engineer. At most 5000 lines"
+            answer_once: {fields: [tokens], then: "Give each device a new one"}
+            returns: {type: object, properties: {created: {type: integer}, failed: {type: array, items: {type: object}}, tokens: {type: array, items: {type: object}}}}
+      - op: add_action
+        action:
+          name: install_solution
+          label: Install a Solution
+          permission: create
+          collection: true
+          params:
+            - {name: name, label: Solution, type: data, description: "One that comes with this app"}
+            - {name: bundle, label: Bundle, type: text, description: "Or a bundle exported elsewhere, as JSON"}
+          contract:
+            effect: transactional_action
+            completion: "The definitions, flows, dashboards and rules of the solution are added as drafts under the caller's own rights, each its own record; one that is already there is left. Takes Edge Engineer"
+            returns: {type: object, properties: {items: {type: array, items: {type: object}}}}
 
 roles:
   - name: Edge Viewer
