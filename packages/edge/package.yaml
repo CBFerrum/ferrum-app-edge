@@ -1,5 +1,5 @@
 package: edge
-version: 0.5.0
+version: 0.5.1
 label: IoT Edge
 description: Device definitions, edge rules and flows, alarms, exports and releases
 depends: [ops]
@@ -110,35 +110,6 @@ overlays:
             effect: transactional_action
             completion: "The setting is wanted at that value and a command asks the device for it through the ledger, which asks for the dispatch role and a site open to the caller; it stays out of step until the device reports the value. Committed with this receipt"
             returns: {type: object, properties: {command: {type: string, format: uuid}, state: {type: string}}}
-      - op: add_action
-        action:
-          name: ask_devices
-          label: Ask Many Devices
-          permission: read
-          collection: true
-          params:
-            - {name: select, label: Which Devices, type: text, required: true, description: "As JSON: {ids?, q?, site?, definition?, tag?, asset?, related?}; at least one"}
-            - {name: operation, label: Operation, type: data, required: true, description: "What to ask for, as the definition names it"}
-            - {name: payload, label: Payload, type: text, description: "Its arguments, as JSON"}
-            - {name: expires_in_secs, label: Valid For (Seconds), type: int, description: "10 to 86400; 3600 when empty"}
-          contract:
-            effect: transactional_action
-            completion: "One command each for the devices chosen, through the ledger, which asks for the dispatch role and an open site for each; a device that cannot says why and the rest go on, each in its own transaction. At most 500 devices"
-            returns: {type: object, properties: {batch: {type: string, format: uuid}, outcomes: {type: array, items: {type: object}}}}
-      - op: add_action
-        action:
-          name: set_devices
-          label: Ask Many Devices for a Setting
-          permission: read
-          collection: true
-          params:
-            - {name: select, label: Which Devices, type: text, required: true, description: "As JSON, as for asking many devices"}
-            - {name: key, label: Setting, type: data, required: true}
-            - {name: value, label: Value, type: text, description: "As JSON"}
-          contract:
-            effect: transactional_action
-            completion: "The same as asking one device for a setting, for each device chosen, each in its own transaction; one that cannot says why and the rest go on"
-            returns: {type: object, properties: {outcomes: {type: array, items: {type: object}}}}
       - op: add_action
         action:
           name: import_devices

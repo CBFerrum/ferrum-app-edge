@@ -436,7 +436,7 @@ impl ferrum_kernel::DocHook for DeviceHook {
     async fn collection(&self, hc: &mut ferrum_kernel::HookCtx<'_>, name: &str, params: &Value) -> Result<Option<Value>> {
         match name {
             "claim_device" | "claim_stranger" => Self::claims(hc, name, params).await,
-            "ask_devices" | "set_devices" | "import_devices" | "install_solution" => Self::bulk(hc, name, params).await,
+            "import_devices" | "install_solution" => Self::bulk(hc, name, params).await,
             _ => Ok(None),
         }
     }
@@ -478,20 +478,11 @@ impl ferrum_kernel::DocHook for DeviceHook {
 }
 
 impl DeviceHook {
-    /// Many at once: each device or row is its own transaction (one that cannot says why and the rest go on), so these
-    /// use the kernel and not the gate's transaction. Asking is the ledger's to allow, device by device; importing and
-    /// installing are Edge Engineer's, as the routes took.
+    /// Many at once: each row is its own transaction (one that cannot says why and the rest go on), so these use the
+    /// kernel and not the gate's transaction. Edge Engineer's, as the routes took.
     async fn bulk(hc: &mut ferrum_kernel::HookCtx<'_>, name: &str, params: &Value) -> Result<Option<Value>> {
         let (k, ctx) = (hc.kernel, hc.ctx);
         Ok(Some(match name {
-            "ask_devices" => {
-                let b = json!({"select": json_param(params, "select")?, "operation": params["operation"], "payload": json_param(params, "payload")?, "expires_in_secs": params["expires_in_secs"]});
-                fleet::command(k, ctx, &b).await?
-            }
-            "set_devices" => {
-                let b = json!({"select": json_param(params, "select")?, "key": params["key"], "value": json_param(params, "value")?});
-                fleet::desire(k, ctx, &b).await?
-            }
             "import_devices" => {
                 may(ctx, ENGINEER)?;
                 fleet::import(k, ctx, &json!({"csv": params["csv"], "tokens": params["tokens"]})).await?
@@ -825,19 +816,12 @@ async fn signed_in(k: &Kernel, ctx: &Ctx, req: &SiteRequest) -> Result<SiteRespo
             through(k, ctx, req, "edge.device.import_devices", None::<Uuid>, given(vec![("csv", b["csv"].clone()), ("tokens", b["tokens"].clone())])).await?
         }
         ("POST", ["fleet", "command"]) => {
-            let b = body(req)?;
-            let asks = vec![
-                ("select", as_text(&b["select"])),
-                ("operation", b["operation"].clone()),
-                ("payload", as_text(&b["payload"])),
-                ("expires_in_secs", b["expires_in_secs"].clone()),
-            ];
-            through(k, ctx, req, "edge.device.ask_devices", None::<Uuid>, given(asks)).await?
+            may(ctx, READ)?;
+            fleet::command(k, ctx, &body(req)?).await?
         }
         ("POST", ["fleet", "desired"]) => {
-            let b = body(req)?;
-            let sets = vec![("select", as_text(&b["select"])), ("key", b["key"].clone()), ("value", as_text(&b["value"]))];
-            through(k, ctx, req, "edge.device.set_devices", None::<Uuid>, given(sets)).await?
+            may(ctx, READ)?;
+            fleet::desire(k, ctx, &body(req)?).await?
         }
         ("GET", ["alarms"]) => {
             may(ctx, READ)?;
