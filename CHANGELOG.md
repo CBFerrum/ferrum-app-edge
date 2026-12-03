@@ -20,6 +20,9 @@ database migration; the package is 0.5.1 (a time zone on a report schedule).
   as that member, a departed or disabled one is skipped and the schedule says so, and the send hour follows the site's
   time zone through summer time (`Time Zone`; minutes from UTC stay for older schedules).
 - **IoT Edge installs on its own** (`installable: true`).
+- **What an agent's call is.** Every entity and action says whether it moves money, decides or sends, and its tables are
+  declared; the commands to devices, a device's ways in, claims, charging settlement, publishing and approving are a
+  person's decisions.
 
 ## 0.7.0
 
