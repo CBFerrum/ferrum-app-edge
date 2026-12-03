@@ -444,3 +444,53 @@
     - {name: last_run, type: datetime, read_only: true, no_copy: true, in_list: true}
     - {name: last_result, type: text, read_only: true, no_copy: true, in_list: true}
   list: {columns: [schedule_name, enabled, report, at_time, last_run, last_result], sort: schedule_name asc}
+
+- name: EdgeFleetRequest
+  label: Fleet Request
+  label_plural: Fleet Requests
+  kind: master
+  module: edge
+  title_field: summary
+  description: One thing asked of many devices at once, a command or a setting. Asking goes through the ledger for each device on its own, which asks for the dispatch role and a site open to the caller; what each device answered stays here.
+  agent: {money: false, decides: true, sends: false}
+  fields:
+    - {name: summary, type: data, read_only: true, in_list: true}
+    - {name: kind, type: select, options: [Command, Setting], read_only: true, in_list: true, in_filter: true}
+    - {name: asked_at, type: datetime, read_only: true, in_list: true}
+    - {name: selection, type: json, read_only: true, description: "Which devices were chosen: ids, q, site, definition, tag, asset"}
+    - {name: operation, type: data, read_only: true, in_list: true}
+    - {name: setting, type: data, read_only: true}
+    - {name: payload, type: json, read_only: true}
+    - {name: batch, type: data, read_only: true, hidden: true}
+    - {name: asked, type: int, read_only: true, in_list: true}
+    - {name: refused, type: int, read_only: true, in_list: true}
+    - {name: outcomes, type: json, read_only: true}
+  list: {columns: [asked_at, kind, summary, asked, refused], sort: asked_at desc}
+  actions:
+    - name: ask_command
+      label: Ask Many Devices
+      permission: create
+      collection: true
+      params:
+        - {name: select, label: Which Devices, type: text, required: true, description: "As JSON: {ids, q, site, definition, tag, asset}"}
+        - {name: operation, label: Operation, type: data, required: true}
+        - {name: payload, label: Payload, type: text, description: "As JSON"}
+        - {name: expires_in_secs, label: Expires In (Seconds), type: int}
+      contract:
+        agent: {money: false, destructive: false, decides: true}
+        effect: transactional_action
+        completion: "One command for each chosen device went through the ledger, each on its own: a device that cannot be asked says why and the rest go on. The request and every outcome are kept. At most once for one key"
+        returns: {type: object, properties: {request: {type: string, format: uuid}, batch: {type: string}, outcomes: {type: array, items: {type: object}}}}
+    - name: ask_setting
+      label: Ask Many Devices for a Setting
+      permission: create
+      collection: true
+      params:
+        - {name: select, label: Which Devices, type: text, required: true, description: "As JSON: {ids, q, site, definition, tag, asset}"}
+        - {name: key, label: Setting, type: data, required: true}
+        - {name: value, label: Value, type: text, description: "As JSON: 40, true or \"on\""}
+      contract:
+        agent: {money: false, destructive: false, decides: true}
+        effect: transactional_action
+        completion: "The setting is wanted at that value on each chosen device and a command asks each for it through the ledger, each on its own. The request and every outcome are kept. At most once for one key"
+        returns: {type: object, properties: {request: {type: string, format: uuid}, outcomes: {type: array, items: {type: object}}}}

@@ -13,7 +13,7 @@ modules:
     label: IoT Edge
     icon: factory
     order: 61
-    items: [DeviceDefinition, EdgeRule, EdgeFlow, EdgeAlarm, EdgeCondition, EdgeNotifyRule, EdgeExport, EdgeRelease, EdgeDashboard, EdgeAsset, EdgeFirmware, EdgeRollout, EdgeSchedule, EdgeCustomer, EdgeRelation, EdgeReportSchedule]
+    items: [DeviceDefinition, EdgeRule, EdgeFlow, EdgeAlarm, EdgeCondition, EdgeNotifyRule, EdgeExport, EdgeRelease, EdgeDashboard, EdgeAsset, EdgeFirmware, EdgeRollout, EdgeSchedule, EdgeCustomer, EdgeRelation, EdgeReportSchedule, EdgeFleetRequest]
 
 overlays:
   - entity: Device
@@ -157,6 +157,7 @@ roles:
       - {entity: EdgeRule, read: true}
       - {entity: EdgeFlow, read: true}
       - {entity: EdgeAlarm, read: true}
+      - {entity: EdgeFleetRequest, read: true, create: true}
       - {entity: EdgeCondition, read: true}
       - {entity: EdgeExport, read: true}
       - {entity: EdgeRelease, read: true}
@@ -178,6 +179,7 @@ roles:
       - {entity: EdgeRule, read: true, write: true, create: true, delete: true, export: true, import: true}
       - {entity: EdgeFlow, read: true, write: true, create: true, delete: true, export: true, import: true}
       - {entity: EdgeAlarm, read: true, write: true, export: true}
+      - {entity: EdgeFleetRequest, read: true, create: true}
       - {entity: EdgeCondition, read: true, export: true}
       - {entity: EdgeExport, read: true, write: true, create: true, delete: true}
       - {entity: EdgeRelease, read: true, write: true, create: true}
@@ -202,6 +204,7 @@ roles:
       - {entity: DeviceDefinition, read: true}
       - {entity: EdgeRule, read: true}
       - {entity: EdgeAlarm, read: true}
+      - {entity: EdgeFleetRequest, read: true, create: true}
       - {entity: EdgeCondition, read: true}
       - {entity: EdgeExport, read: true}
       - {entity: EdgeDashboard, read: true}

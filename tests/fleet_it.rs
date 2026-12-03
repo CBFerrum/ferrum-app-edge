@@ -531,3 +531,159 @@ async fn nothing_of_it() {
     let overview = t.get(&t.admin, "/overview", json!({})).await.unwrap();
     assert_eq!((overview["devices"].as_i64(), &overview["alarms"]), (Some(4), &json!({"Warning": 2})), "{overview}");
 }
+
+// ───── asking many devices is one declared operation, and each asking leaves a request ─────
+
+/// A hall with two fans in service and one not, a clean room (members only) with one fan, a dispatcher the clean room
+/// does not list, an engineer without the dispatch role, and someone with no Edge role.
+struct Hall {
+    t: T,
+    dispatcher: Ctx,
+    engineer: Ctx,
+    nobody: Ctx,
+    fans: Vec<Uuid>,
+}
+
+async fn hall(slug: &str) -> Hall {
+    let t = workspace(slug).await;
+    let dispatcher = t.person(&format!("disp@{slug}.test"), &["Edge Viewer", "Ops Dispatcher"]).await;
+    let engineer = t.person(&format!("eng@{slug}.test"), &["Edge Engineer"]).await;
+    let nobody = t.person(&format!("nobody@{slug}.test"), &[]).await;
+    let hall = id_of(&t.insert("Site", json!({"site_name": "Hall", "site_code": "hall"})).await);
+    let members = json!([{"user_email": format!("someone@{slug}.test")}]);
+    let clean = id_of(&t.insert("Site", json!({"site_name": "Clean room", "site_code": "clean", "restricted": true, "members": members})).await);
+    let mut fans = Vec::new();
+    for (seed, code, site, in_service) in [(1, "FAN-H1", hall, true), (2, "FAN-H2", hall, true), (3, "FAN-H3", hall, false), (4, "FAN-C", clean, true)] {
+        let (gw, _) = gateway(&t, &format!("GW-{code}"), site, seed).await;
+        let doc = json!({"device_name": code, "device_code": code, "kind": "Machine", "site": site, "gateway": gw, "edge_tags": "fans",
+            "operations": [{"operation": "fan.stop"}, {"operation": "set.speed"}]});
+        let fan = id_of(&t.insert("Device", doc).await);
+        let path =
+            if in_service { vec![Lifecycle::Claimed, Lifecycle::Provisioned, Lifecycle::Commissioned, Lifecycle::Active] } else { vec![Lifecycle::Claimed] };
+        for to in path {
+            devices::set_lifecycle(&t.k, &t.admin, fan, to, "set up").await.unwrap();
+        }
+        fans.push(fan);
+    }
+    Hall { t, dispatcher, engineer, nobody, fans }
+}
+
+/// A site request carrying an `Idempotency-Key`.
+async fn keyed(t: &T, who: &Ctx, path: &str, body: Value, key: &str) -> Result<Value, Error> {
+    let site = t.k.hooks.site("edge").unwrap().clone();
+    let mut headers = serde_json::Map::new();
+    headers.insert("idempotency-key".into(), json!(key));
+    site.handle(&t.k, request(t, Some(who), "POST", path, headers, body.to_string().into_bytes()))
+        .await
+        .map(|r| serde_json::from_slice(&r.body).unwrap_or(Value::Null))
+}
+
+async fn count(t: &T, sql: &str) -> i64 {
+    let mut tx = t.tx().await;
+    let n: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_string())).bind(t.tenant).fetch_one(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    n
+}
+
+const BULK_COMMANDS: &str = "select count(*) from op_command where tenant_id = $1 and workflow_id like 'bulk:%'";
+const REQUESTS: &str = "select count(*) from e_edge_fleet_request where tenant_id = $1";
+
+#[test]
+fn asking_the_fleet_leaves_one_request_with_every_outcome() {
+    run(async {
+        let h = hall("fleetreq").await;
+        let t = &h.t;
+        let answer = t.api(&h.dispatcher, "POST", "/fleet/command", json!({"select": {"tag": "fans"}, "operation": "fan.stop"})).await.unwrap();
+        let each = answer["outcomes"].as_array().unwrap();
+        assert_eq!(each.len(), 3, "the clean room's fan is not chosen, nor named: {answer}");
+        assert_eq!(each.iter().filter(|o| o["command"].is_string()).count(), 2, "{answer}");
+        assert_eq!(each.iter().filter(|o| o["refused"].is_string()).count(), 1, "the one not in service says why: {answer}");
+        assert!(each.iter().all(|o| o["device"] != "FAN-C"), "{answer}");
+        let request = answer["request"].as_str().expect("the request is named in the answer").to_string();
+        assert_eq!(count(t, REQUESTS).await, 1);
+        let mut tx = t.tx().await;
+        let row: (String, i64, i64, Value) =
+            sqlx::query_as("select kind, asked, refused, outcomes from e_edge_fleet_request where tenant_id = $1 and id = $2::uuid")
+                .bind(t.tenant)
+                .bind(&request)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!((row.0.as_str(), row.1, row.2), ("Command", 2, 1));
+        assert_eq!(row.3, answer["outcomes"], "what each answered is kept as it was said");
+    });
+}
+
+#[test]
+fn the_same_key_asks_each_device_once() {
+    run(async {
+        let h = hall("fleetkey").await;
+        let t = &h.t;
+        let body = json!({"select": {"tag": "fans"}, "operation": "fan.stop"});
+        let first = keyed(t, &h.dispatcher, "/fleet/command", body.clone(), "one-asking-1").await.unwrap();
+        let again = keyed(t, &h.dispatcher, "/fleet/command", body.clone(), "one-asking-1").await.unwrap();
+        assert_eq!(again["request"], first["request"], "the same key is the same asking");
+        assert_eq!(count(t, BULK_COMMANDS).await, 2, "two devices were asked, once");
+        assert_eq!(count(t, REQUESTS).await, 1);
+        // A first try that failed after some devices were asked is made again under the same key: the ledger returns
+        // each first command instead of a second.
+        let b = json!({"select": {"tag": "fans"}, "operation": "fan.stop"});
+        let one = ferrum_app_edge::fleet::command(&t.k, &h.dispatcher, &b, "k1").await.unwrap();
+        let two = ferrum_app_edge::fleet::command(&t.k, &h.dispatcher, &b, "k1").await.unwrap();
+        let ids = |a: &Value| a["outcomes"].as_array().unwrap().iter().filter_map(|o| o["command"].as_str().map(str::to_string)).collect::<Vec<_>>();
+        assert_eq!(ids(&one), ids(&two), "the same commands, not new ones");
+        assert_eq!(count(t, BULK_COMMANDS).await, 4, "2 from the first key and 2 from k1, not 6");
+    });
+}
+
+#[test]
+fn a_setting_for_many_is_one_request() {
+    run(async {
+        let h = hall("fleetset").await;
+        let t = &h.t;
+        let answer = t.api(&h.dispatcher, "POST", "/fleet/desired", json!({"select": {"tag": "fans"}, "key": "speed", "value": 40})).await.unwrap();
+        assert_eq!(answer["outcomes"].as_array().unwrap().len(), 3, "{answer}");
+        for fan in [h.fans[0], h.fans[1]] {
+            assert_eq!(written(t, fan).await.1, Some(json!(40)), "a setting wanted on each fan in service");
+        }
+        assert_eq!(written(t, h.fans[2]).await.1, None, "and not on the one the ledger refused");
+        assert_eq!(written(t, h.fans[3]).await.1, None, "nor on the clean room's");
+        assert_eq!(count(t, REQUESTS).await, 1);
+        let mut tx = t.tx().await;
+        let row: (String, Option<String>, Option<String>) =
+            sqlx::query_as("select kind, setting, operation from e_edge_fleet_request where tenant_id = $1").bind(t.tenant).fetch_one(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!((row.0.as_str(), row.1.as_deref(), row.2), ("Setting", Some("speed"), None));
+    });
+}
+
+#[test]
+fn a_fleet_request_cannot_be_made_or_changed_by_hand() {
+    run(async {
+        let h = hall("fleethand").await;
+        let t = &h.t;
+        let made = t.k.insert(&h.engineer, "EdgeFleetRequest", obj(json!({}))).await;
+        assert!(format!("{made:?}").contains("made by asking"), "{made:?}");
+        t.api(&h.dispatcher, "POST", "/fleet/command", json!({"select": {"tag": "fans"}, "operation": "fan.stop"})).await.unwrap();
+        let mut tx = t.tx().await;
+        let id: Uuid = sqlx::query_scalar("select id from e_edge_fleet_request where tenant_id = $1").bind(t.tenant).fetch_one(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        let changed = t.k.update(&h.engineer, "EdgeFleetRequest", id, obj(json!({"summary": "changed"})), None).await;
+        assert!(matches!(changed, Err(Error::Forbidden(_))), "a request is not changed: {changed:?}");
+    });
+}
+
+#[test]
+fn a_person_without_an_edge_role_cannot_ask() {
+    run(async {
+        let h = hall("fleetnone").await;
+        let t = &h.t;
+        let refused = t.api(&h.nobody, "POST", "/fleet/command", json!({"select": {"tag": "fans"}, "operation": "fan.stop"})).await;
+        assert!(refused.is_err(), "{refused:?}");
+        let refused = t.api(&h.nobody, "POST", "/fleet/desired", json!({"select": {"tag": "fans"}, "key": "speed", "value": 1})).await;
+        assert!(refused.is_err(), "{refused:?}");
+        assert_eq!(count(t, BULK_COMMANDS).await, 0, "no command was written");
+        assert_eq!(count(t, REQUESTS).await, 0, "and no request");
+    });
+}

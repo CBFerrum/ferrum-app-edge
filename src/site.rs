@@ -22,8 +22,8 @@
 //! | `GET /devices/{id}/aas` | Edge Viewer | an Asset Administration Shell |
 //! | `GET /devices/{id}/availability` | Edge Viewer | `?days=`: how much of each day it was heard |
 //! | `POST /devices/import` | Edge Engineer | `{csv, tokens?}`: many devices, each row on its own |
-//! | `POST /fleet/command` | Edge Viewer | `{select, operation, payload, expires_in_secs?}`: one command each, through the ledger, which asks each for the dispatch role and an open site |
-//! | `POST /fleet/desired` | Edge Viewer | `{select, key, value}`: the same for a setting |
+//! | `POST /fleet/command` | Edge Viewer | `{select, operation, payload, expires_in_secs?}`: one command each, through the ledger, which asks each for the dispatch role and an open site; the operation `ask_command` of an Edge Fleet Request |
+//! | `POST /fleet/desired` | Edge Viewer | `{select, key, value}`: the same for a setting (`ask_setting`) |
 //! | `GET /flows/{id}/versions` | Edge Viewer | every version that ran, newest first |
 //! | `GET /flows/{id}/traces` | Edge Viewer | `?since=`: what passed through a flow being watched |
 //! | `POST /flows/{id}/simulate` | Edge Engineer | `{script, until?}`: the same for what is saved, which is what lets it go for review |
@@ -82,9 +82,9 @@ use uuid::Uuid;
 
 pub struct EdgeSite;
 
-const READ: &[&str] = &["Edge Viewer", "Edge Engineer", "Edge Reviewer"];
+pub(crate) const READ: &[&str] = &["Edge Viewer", "Edge Engineer", "Edge Reviewer"];
 pub(crate) const ENGINEER: &[&str] = &["Edge Engineer"];
-const FLOWS: &[&str] = &["Edge Engineer", "Edge Reviewer"];
+pub(crate) const FLOWS: &[&str] = &["Edge Engineer", "Edge Reviewer"];
 /// Making a charging session money. Asking equipment for anything takes no list here: the ledger asks
 /// whoever asks, device by device, for the dispatch role and a site that admits them.
 const SETTLE: &[&str] = &["Edge Engineer", "Ops Manager"];
@@ -124,12 +124,12 @@ async fn through(k: &Kernel, ctx: &Ctx, req: &SiteRequest, capability: &str, id:
 
 /// A parameter that is any JSON value is given as its text (the platform's parameters are one plain value each): the
 /// route turns a value into text with this, and an empty or missing one is left out.
-fn as_text(v: &Value) -> Value {
+pub(crate) fn as_text(v: &Value) -> Value {
     if v.is_null() { Value::Null } else { Value::String(v.to_string()) }
 }
 
 /// What [`as_text`] made, read back. Missing is null.
-fn json_param(params: &Value, name: &str) -> Result<Value> {
+pub(crate) fn json_param(params: &Value, name: &str) -> Result<Value> {
     match params[name].as_str().map(str::trim).filter(|t| !t.is_empty()) {
         None => Ok(Value::Null),
         Some(text) => serde_json::from_str(text).map_err(|e| Error::field(name, format!("it is not JSON: {e}"))),
@@ -137,7 +137,7 @@ fn json_param(params: &Value, name: &str) -> Result<Value> {
 }
 
 /// Parameters without the ones left out, for a route that passes what it was given.
-fn given(items: Vec<(&str, Value)>) -> Value {
+pub(crate) fn given(items: Vec<(&str, Value)>) -> Value {
     Value::Object(items.into_iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k.to_string(), v)).collect())
 }
 
@@ -218,7 +218,7 @@ async fn open_gateways(k: &Kernel, ctx: &Ctx) -> Result<Value> {
 
 /// Reads a sample by a definition, with no device attached. What the screen shows a person writing
 /// one, and the same code a gateway will run.
-fn try_definition(req: &Value) -> Value {
+pub(crate) fn try_definition(req: &Value) -> Value {
     let text = req["body"].as_str().unwrap_or_default();
     let compiled = match driver::parse(text) {
         Ok(c) => c,
@@ -292,15 +292,15 @@ async fn device(k: &Kernel, ctx: &Ctx, id: Uuid) -> Result<Value> {
 /// `set.{key}` means, it goes through the ledger, and the attribute stays out of step until the
 /// device itself reports the new value. Whoever asks reaches only a device of a site open to them:
 /// the route checks one asked for by id, and a bulk ask chooses only those.
-pub async fn desire(k: &Kernel, ctx: &Ctx, id: Uuid, key: &str, value: &Value) -> Result<Value> {
+pub async fn desire(k: &Kernel, ctx: &Ctx, id: Uuid, key: &str, value: &Value, dedupe: Option<String>) -> Result<Value> {
     let mut tx = k.db.tenant_tx(ctx.tenant).await?;
-    let done = desire_in(&mut tx, ctx, id, key, value).await?;
+    let done = desire_in(&mut tx, ctx, id, key, value, dedupe).await?;
     tx.commit().await?;
     Ok(done)
 }
 
 /// The same, in a transaction someone else commits (the gate's, for `Device.set_desired`).
-pub async fn desire_in(tx: &mut ferrum_kernel::Tx, ctx: &Ctx, id: Uuid, key: &str, value: &Value) -> Result<Value> {
+pub async fn desire_in(tx: &mut ferrum_kernel::Tx, ctx: &Ctx, id: Uuid, key: &str, value: &Value, dedupe: Option<String>) -> Result<Value> {
     sqlx::query(
         "insert into edge_attribute (tenant_id, device_id, key, desired, desired_at, desired_by) values ($1, $2, $3, $4, now(), $5) \
          on conflict (tenant_id, device_id, key) do update set desired = excluded.desired, desired_at = excluded.desired_at, desired_by = excluded.desired_by",
@@ -321,6 +321,7 @@ pub async fn desire_in(tx: &mut ferrum_kernel::Tx, ctx: &Ctx, id: Uuid, key: &st
             schema_version: 1,
             payload: json!({"key": key, "value": value}),
             expires_in_secs: 3600,
+            dedupe_key: dedupe,
             issuer: Issuer::Person,
             ..Default::default()
         },
@@ -469,7 +470,7 @@ impl ferrum_kernel::DocHook for DeviceHook {
             "set_desired" => {
                 let key =
                     params["key"].as_str().map(str::trim).filter(|k| !k.is_empty() && k.len() <= 200).ok_or_else(|| Error::field("key", "which attribute?"))?;
-                desire_in(hc.tx, hc.ctx, id, key, &json_param(params, "value")?).await?
+                desire_in(hc.tx, hc.ctx, id, key, &json_param(params, "value")?, None).await?
             }
             "issue_credentials" => credentials(hc.kernel, hc.ctx, hc.tx, id, params).await?,
             _ => revoke(hc.kernel, hc.ctx, hc.tx, id, params["kind"].as_str().filter(|k| !k.is_empty())).await?,
@@ -816,12 +817,19 @@ async fn signed_in(k: &Kernel, ctx: &Ctx, req: &SiteRequest) -> Result<SiteRespo
             through(k, ctx, req, "edge.device.import_devices", None::<Uuid>, given(vec![("csv", b["csv"].clone()), ("tokens", b["tokens"].clone())])).await?
         }
         ("POST", ["fleet", "command"]) => {
-            may(ctx, READ)?;
-            fleet::command(k, ctx, &body(req)?).await?
+            let b = body(req)?;
+            let asks = vec![
+                ("select", as_text(&b["select"])),
+                ("operation", b["operation"].clone()),
+                ("payload", as_text(&b["payload"])),
+                ("expires_in_secs", b["expires_in_secs"].clone()),
+            ];
+            through(k, ctx, req, "edge.edge_fleet_request.ask_command", None::<Uuid>, given(asks)).await?
         }
         ("POST", ["fleet", "desired"]) => {
-            may(ctx, READ)?;
-            fleet::desire(k, ctx, &body(req)?).await?
+            let b = body(req)?;
+            let sets = vec![("select", as_text(&b["select"])), ("key", b["key"].clone()), ("value", as_text(&b["value"]))];
+            through(k, ctx, req, "edge.edge_fleet_request.ask_setting", None::<Uuid>, given(sets)).await?
         }
         ("GET", ["alarms"]) => {
             may(ctx, READ)?;
@@ -891,7 +899,7 @@ async fn signed_in(k: &Kernel, ctx: &Ctx, req: &SiteRequest) -> Result<SiteRespo
 }
 
 /// Checks a flow and, given a script, shows what it would do, by the code a gateway runs.
-fn try_flow(text: &str, used: &[(String, String)], b: &Value) -> Value {
+pub(crate) fn try_flow(text: &str, used: &[(String, String)], b: &Value) -> Value {
     let compiled = match crate::whole_flow(text, used).and_then(|whole| flow::parse(&whole)) {
         Ok(f) => f,
         Err(why) => return json!({"ok": false, "error": why}),

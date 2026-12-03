@@ -63,6 +63,7 @@ pub fn register(h: &mut HookRegistry) {
     h.register("EdgeFlow", Arc::new(FlowHook));
     h.register("EdgeDashboard", Arc::new(BoardHook));
     h.register("EdgeAlarm", Arc::new(alarms::AlarmHook));
+    h.register("EdgeFleetRequest", Arc::new(fleet::FleetHook));
     h.register("Device", Arc::new(site::DeviceHook));
     h.register("EdgeExport", Arc::new(ExportHook));
     h.register("EdgeFirmware", Arc::new(firmware::FirmwareHook));
