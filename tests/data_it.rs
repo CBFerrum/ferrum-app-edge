@@ -126,6 +126,15 @@ async fn scenario() {
     assert_eq!(chosen["now"]["data"], json!([]), "what the person chose wins: {chosen}");
     assert_eq!(chosen["also"]["data"].as_array().unwrap().len(), 2, "and only where the variable is used");
     assert!(t.api(&outsider, "POST", "/boards/data", json!({"body": body})).await.is_err());
+    // a_boards_data_through_the_operation_is_the_routes: the operation answers what the route does, and refuses who the route refuses.
+    let through = |who: &ferrum_kernel::Ctx, key: &str| {
+        let params = json!({"body": body, "vars": json!({"machine": quiet}).to_string()});
+        let call = ferrum_kernel::capability::Invocation::new("edge.edge_dashboard.board_data", json!({"params": params})).key(key.to_string());
+        let t = &t;
+        async move { t.k.invoke(who, call).await }
+    };
+    assert_eq!(through(&viewer, "board-data-1").await.unwrap().result, chosen, "the same as the route's");
+    assert!(through(&outsider, "board-data-2").await.is_err());
 
     // ───── what cannot be a dashboard is not saved ─────
     let save = |name: &str, body: String| {

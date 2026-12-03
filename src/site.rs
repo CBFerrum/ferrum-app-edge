@@ -712,16 +712,15 @@ async fn signed_in(k: &Kernel, ctx: &Ctx, req: &SiteRequest) -> Result<SiteRespo
             json!({"templates": crate::templates::all()})
         }
         ("POST", ["definitions", "try"]) => {
-            may(ctx, ENGINEER)?;
-            try_definition(&body(req)?)
+            let b = body(req)?;
+            let tried =
+                vec![("body", b["body"].clone()), ("topic", b["topic"].clone()), ("sample", b["sample"].clone()), ("sample_hex", b["sample_hex"].clone())];
+            through(k, ctx, req, "edge.device_definition.try_definition", None::<Uuid>, given(tried)).await?
         }
         ("POST", ["flows", "try"]) => {
-            may(ctx, FLOWS)?;
             let b = body(req)?;
-            let mut tx = k.db.tenant_tx(ctx.tenant).await?;
-            let used = crate::usable_flows(&mut tx, ctx.tenant, Uuid::nil()).await?;
-            tx.commit().await?;
-            return Ok(ok(try_flow(b["body"].as_str().unwrap_or_default(), &used, &b)));
+            let tried = vec![("body", b["body"].clone()), ("script", as_text(&b["script"])), ("until", b["until"].clone())];
+            through(k, ctx, req, "edge.edge_flow.try_flow", None::<Uuid>, given(tried)).await?
         }
         ("GET", ["flows", id, "versions"]) => {
             may(ctx, READ)?;
@@ -844,11 +843,9 @@ async fn signed_in(k: &Kernel, ctx: &Ctx, req: &SiteRequest) -> Result<SiteRespo
             history(k, ctx, uuid(id)?, req).await?
         }
         ("POST", ["boards", "data"]) => {
-            may(ctx, READ)?;
             let b = body(req)?;
-            let board = crate::data::check(b["body"].as_str().unwrap_or_default()).map_err(|why| Error::field("body", why))?;
-            let plan = crate::data::plan(&board, b["vars"].as_object().unwrap_or(&Map::new()), b["last_secs"].as_i64().unwrap_or(3600));
-            crate::data::board(k, ctx, &plan).await?
+            let asked = vec![("body", b["body"].clone()), ("vars", as_text(&b["vars"])), ("last_secs", b["last_secs"].clone())];
+            through(k, ctx, req, "edge.edge_dashboard.board_data", None::<Uuid>, given(asked)).await?
         }
         ("POST", ["boards", id, "share"]) => through(k, ctx, req, "edge.edge_dashboard.share", uuid(id)?, json!({})).await?,
         ("DELETE", ["boards", id, "share"]) => through(k, ctx, req, "edge.edge_dashboard.unshare", uuid(id)?, json!({})).await?,

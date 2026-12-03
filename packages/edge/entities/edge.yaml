@@ -27,6 +27,17 @@
     - {name: stop_joining, label: Stop Devices Adding Themselves, permission: write,
        contract: {agent: {money: false, destructive: true, decides: false}, effect: transactional_action, completion: "No device can add itself with this definition's key any more, committed with this receipt",
                   returns: {type: object, properties: {key: {type: "null"}, secret: {type: "null"}}}}}
+    - name: try_definition
+      label: Try a Definition
+      permission: read
+      read_only: true
+      collection: true
+      params:
+        - {name: body, label: Definition, type: text, required: true}
+        - {name: topic, label: Topic, type: data}
+        - {name: sample, label: Sample, type: text}
+        - {name: sample_hex, label: Sample in Hex, type: text}
+      contract: {effect: query, completion: "What the definition reads from the sample, by the code a gateway runs; nothing is saved. Takes Edge Engineer", returns: {type: object}}
   list: {columns: [definition_name, status, revision], sort: definition_name asc}
 
 - name: EdgeRule
@@ -113,6 +124,16 @@
     - {name: revise, label: Change It, permission: write,
        contract: {agent: {money: false, destructive: false, decides: false}, effect: transactional_action, completion: "A flow In Review or Approved is a Draft again and its approval is gone; a live revision keeps running until a new one is run, committed with this receipt",
                   returns: {type: object, properties: {done: {type: string}}}}}
+    - name: try_flow
+      label: Try a Flow
+      permission: read
+      read_only: true
+      collection: true
+      params:
+        - {name: body, label: Flow, type: text, required: true}
+        - {name: script, label: Script, type: text, description: "As JSON: a list of scripted inputs"}
+        - {name: until, label: Until, type: int}
+      contract: {effect: query, completion: "Whether the flow is sound and what it would do for the script; nothing is saved. Takes Edge Engineer or Edge Reviewer", returns: {type: object}}
   list: {columns: [flow_name, status, live, revision, site], sort: flow_name asc}
 
 - name: EdgeAlarm
@@ -253,6 +274,16 @@
     - {name: unshare, label: Stop Sharing, permission: write,
        contract: {agent: {money: false, destructive: true, decides: false}, effect: transactional_action, completion: "The dashboard has no link: the last one stops working, committed with this receipt",
                   returns: {type: object, properties: {shared: {type: boolean}}}}}
+    - name: board_data
+      label: Read a Board's Data
+      permission: read
+      read_only: true
+      collection: true
+      params:
+        - {name: body, label: Board, type: text, required: true}
+        - {name: vars, label: Variables, type: text, description: "As JSON: {name: value}"}
+        - {name: last_secs, label: Last (Seconds), type: int}
+      contract: {effect: query, completion: "What each of the board's widgets asks for, read with the caller's own rights and only from sites open to them; nothing is saved", returns: {type: object}}
   list: {columns: [dashboard_name, description, customer, shared_at], sort: dashboard_name asc}
 
 - name: EdgeNotifyStep

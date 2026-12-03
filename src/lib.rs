@@ -97,6 +97,17 @@ impl DocHook for BoardHook {
         }
     }
 
+    async fn collection(&self, hc: &mut HookCtx<'_>, name: &str, params: &Value) -> Result<Option<Value>> {
+        if name != "board_data" {
+            return Ok(None);
+        }
+        site::may(hc.ctx, site::READ)?;
+        let board = data::check(params["body"].as_str().unwrap_or_default()).map_err(|why| Error::field("body", why))?;
+        let vars = site::json_param(params, "vars")?;
+        let plan = data::plan(&board, vars.as_object().unwrap_or(&serde_json::Map::new()), params["last_secs"].as_i64().unwrap_or(3600));
+        Ok(Some(data::board(hc.kernel, hc.ctx, &plan).await?))
+    }
+
     async fn action(&self, hc: &mut HookCtx<'_>, name: &str, doc: &Doc, _params: &Value) -> Result<Option<Value>> {
         let record = id(doc, "id").ok_or_else(|| Error::internal("no id"))?;
         Ok(Some(match name {
@@ -136,6 +147,15 @@ impl DocHook for DefinitionHook {
 
     async fn validate_change(&self, _hc: &mut HookCtx<'_>, _old: Option<&Doc>, doc: &Doc) -> Result<()> {
         ferrum_edge_contract::driver::parse(s(doc, "body").unwrap_or_default()).map(drop).map_err(|why| Error::field("body", why))
+    }
+
+    async fn collection(&self, hc: &mut HookCtx<'_>, name: &str, params: &Value) -> Result<Option<Value>> {
+        if name != "try_definition" {
+            return Ok(None);
+        }
+        site::may(hc.ctx, site::ENGINEER)?;
+        let tried = json!({"body": params["body"], "topic": params["topic"], "sample": params["sample"], "sample_hex": params["sample_hex"]});
+        Ok(Some(site::try_definition(&tried)))
     }
 
     async fn action(&self, hc: &mut HookCtx<'_>, name: &str, doc: &Doc, _params: &Value) -> Result<Option<Value>> {
@@ -223,6 +243,17 @@ impl DocHook for FlowHook {
             return Err(Error::field("body", "what is under review cannot change: choose Change It to draft it again"));
         }
         Ok(())
+    }
+
+    async fn collection(&self, hc: &mut HookCtx<'_>, name: &str, params: &Value) -> Result<Option<Value>> {
+        if name != "try_flow" {
+            return Ok(None);
+        }
+        site::may(hc.ctx, site::FLOWS)?;
+        let script = site::json_param(params, "script")?;
+        let b = json!({"script": if script.is_null() { json!([]) } else { script }, "until": params["until"]});
+        let used = usable_flows(hc.tx, hc.ctx.tenant, Uuid::nil()).await?;
+        Ok(Some(site::try_flow(params["body"].as_str().unwrap_or_default(), &used, &b)))
     }
 
     async fn action(&self, hc: &mut HookCtx<'_>, name: &str, doc: &Doc, params: &Value) -> Result<Option<Value>> {
