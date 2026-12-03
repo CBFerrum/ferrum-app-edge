@@ -68,6 +68,7 @@ use ferrum_domain::util::sys;
 use ferrum_edge_contract::driver;
 use ferrum_edge_contract::edge::{ConfigRequest, ConfigResponse};
 use ferrum_edge_contract::flow;
+use ferrum_kernel::capability::{Invocation, PRODUCTION};
 use ferrum_kernel::{Ctx, Doc, Error, Kernel, Result, Site, SiteRequest, SiteResponse, audit};
 use ferrum_ops::commands::{self, Issuer, NewCommand};
 use ferrum_ops::contract::telemetry::{Class, Quality};
@@ -82,7 +83,7 @@ use uuid::Uuid;
 pub struct EdgeSite;
 
 const READ: &[&str] = &["Edge Viewer", "Edge Engineer", "Edge Reviewer"];
-const ENGINEER: &[&str] = &["Edge Engineer"];
+pub(crate) const ENGINEER: &[&str] = &["Edge Engineer"];
 const FLOWS: &[&str] = &["Edge Engineer", "Edge Reviewer"];
 /// Making a charging session money. Asking equipment for anything takes no list here: the ledger asks
 /// whoever asks, device by device, for the dispatch role and a site that admits them.
@@ -94,12 +95,50 @@ const MAX_INGEST: usize = 256 << 10;
 /// The rule Operations keeps (its own is not public): an administrator reads and configures without the
 /// role, and settles only with it, which they can give themselves. `has_role` holds every role for an
 /// administrator, so the roles held are read here instead.
-fn may(ctx: &Ctx, roles: &[&str]) -> Result<()> {
+pub(crate) fn may(ctx: &Ctx, roles: &[&str]) -> Result<()> {
     let admin = ctx.is_admin && [READ, ENGINEER, FLOWS].contains(&roles);
     if admin || roles.iter().any(|r| ctx.roles.iter().any(|held| held == r)) {
         return Ok(());
     }
     Err(Error::Forbidden(format!("this takes one of: {}", roles.join(", "))))
+}
+
+/// A screen's change goes through the same declared operation an agent or a program calls, as the person, under
+/// the request's Idempotency-Key, or a key made for this one request.
+async fn through(k: &Kernel, ctx: &Ctx, req: &SiteRequest, capability: &str, id: impl Into<Option<Uuid>>, params: Value) -> Result<Value> {
+    // Built field by field: the parity check resolves calls by name, and this crate's gateway has many a `new`.
+    // A Value answers Null for a header that is not there (a Map would panic).
+    let key = match &Value::Object(req.headers.clone())["idempotency-key"] {
+        Value::String(key) if (8..=200).contains(&key.len()) => key.clone(),
+        Value::Null => Uuid::now_v7().to_string(),
+        _ => return Err(Error::invalid("send an Idempotency-Key of 8 to 200 characters")),
+    };
+    // A collection operation names no record.
+    let input = match id.into() {
+        Some(id) => json!({"id": id, "params": params}),
+        None => json!({"params": params}),
+    };
+    let inv = Invocation { capability: capability.into(), version: None, input, effect_key: Some(key), environment: PRODUCTION.into() };
+    Ok(k.invoke(ctx, inv).await?.result)
+}
+
+/// A parameter that is any JSON value is given as its text (the platform's parameters are one plain value each): the
+/// route turns a value into text with this, and an empty or missing one is left out.
+fn as_text(v: &Value) -> Value {
+    if v.is_null() { Value::Null } else { Value::String(v.to_string()) }
+}
+
+/// What [`as_text`] made, read back. Missing is null.
+fn json_param(params: &Value, name: &str) -> Result<Value> {
+    match params[name].as_str().map(str::trim).filter(|t| !t.is_empty()) {
+        None => Ok(Value::Null),
+        Some(text) => serde_json::from_str(text).map_err(|e| Error::field(name, format!("it is not JSON: {e}"))),
+    }
+}
+
+/// Parameters without the ones left out, for a route that passes what it was given.
+fn given(items: Vec<(&str, Value)>) -> Value {
+    Value::Object(items.into_iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k.to_string(), v)).collect())
 }
 
 fn ok(v: Value) -> SiteResponse {
@@ -255,6 +294,13 @@ async fn device(k: &Kernel, ctx: &Ctx, id: Uuid) -> Result<Value> {
 /// the route checks one asked for by id, and a bulk ask chooses only those.
 pub async fn desire(k: &Kernel, ctx: &Ctx, id: Uuid, key: &str, value: &Value) -> Result<Value> {
     let mut tx = k.db.tenant_tx(ctx.tenant).await?;
+    let done = desire_in(&mut tx, ctx, id, key, value).await?;
+    tx.commit().await?;
+    Ok(done)
+}
+
+/// The same, in a transaction someone else commits (the gate's, for `Device.set_desired`).
+pub async fn desire_in(tx: &mut ferrum_kernel::Tx, ctx: &Ctx, id: Uuid, key: &str, value: &Value) -> Result<Value> {
     sqlx::query(
         "insert into edge_attribute (tenant_id, device_id, key, desired, desired_at, desired_by) values ($1, $2, $3, $4, now(), $5) \
          on conflict (tenant_id, device_id, key) do update set desired = excluded.desired, desired_at = excluded.desired_at, desired_by = excluded.desired_by",
@@ -264,10 +310,10 @@ pub async fn desire(k: &Kernel, ctx: &Ctx, id: Uuid, key: &str, value: &Value) -
     .bind(key)
     .bind(value)
     .bind(&ctx.email)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
     let issued = commands::issue(
-        &mut tx,
+        tx,
         ctx,
         NewCommand {
             target: id,
@@ -280,7 +326,6 @@ pub async fn desire(k: &Kernel, ctx: &Ctx, id: Uuid, key: &str, value: &Value) -
         },
     )
     .await?;
-    tx.commit().await?;
     Ok(json!({"command": issued.id, "state": issued.state.as_str()}))
 }
 
@@ -312,14 +357,10 @@ fn fingerprint_of(text: &str) -> Result<String> {
     Ok(hex::encode(Sha256::digest(der)))
 }
 
-async fn new_token(k: &Kernel, ctx: &Ctx, id: Uuid) -> Result<Value> {
-    credentials(k, ctx, id, &json!({"kind": "token"})).await
-}
-
 /// How a device proves who it is. A secret is shown once, and only its hash is kept here or goes to
 /// a gateway. Each kind replaces the one before it, and a gateway hears of it at its next exchange,
 /// which ends any connection made with the old one.
-async fn credentials(k: &Kernel, ctx: &Ctx, id: Uuid, b: &Value) -> Result<Value> {
+pub(crate) async fn credentials(k: &Kernel, ctx: &Ctx, tx: &mut ferrum_kernel::Tx, id: Uuid, b: &Value) -> Result<Value> {
     let text = |key: &str| b[key].as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
     let mut v = Doc::new();
     let answer = match b["kind"].as_str() {
@@ -346,26 +387,24 @@ async fn credentials(k: &Kernel, ctx: &Ctx, id: Uuid, b: &Value) -> Result<Value
         }
         _ => return Err(Error::field("kind", "token, password or certificate")),
     };
-    let mut tx = k.db.tenant_tx(ctx.tenant).await?;
     if let Some(fingerprint) = answer["fingerprint"].as_str() {
         let taken: Option<i32> = sqlx::query_scalar("select 1 from e_device where tenant_id = $1 and edge_certificate = $2 and id <> $3")
             .bind(ctx.tenant)
             .bind(fingerprint)
             .bind(id)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut **tx)
             .await?;
         if taken.is_some() {
             return Err(Error::field("certificate", "another device has that certificate"));
         }
     }
-    k.set_values_tx(&sys(ctx), &mut tx, "Device", id, v).await?;
-    audit::record(&mut tx, ctx, "Device", id, "edge.credentials_issued", None, json!({"kind": b["kind"]})).await?;
-    tx.commit().await?;
+    k.set_values_tx(&sys(ctx), tx, "Device", id, v).await?;
+    audit::record(tx, ctx, "Device", id, "edge.credentials_issued", None, json!({"kind": b["kind"]})).await?;
     Ok(answer)
 }
 
 /// Takes away one way of proving who it is, or all of them.
-async fn revoke(k: &Kernel, ctx: &Ctx, id: Uuid, kind: Option<&str>) -> Result<Value> {
+pub(crate) async fn revoke(k: &Kernel, ctx: &Ctx, tx: &mut ferrum_kernel::Tx, id: Uuid, kind: Option<&str>) -> Result<Value> {
     let mut v = Doc::new();
     for (name, fields) in
         [("token", &["edge_token_hash"][..]), ("password", &["edge_client_id", "edge_username", "edge_password_hash"]), ("certificate", &["edge_certificate"])]
@@ -376,31 +415,120 @@ async fn revoke(k: &Kernel, ctx: &Ctx, id: Uuid, kind: Option<&str>) -> Result<V
             }
         }
     }
-    let mut tx = k.db.tenant_tx(ctx.tenant).await?;
-    k.set_values_tx(&sys(ctx), &mut tx, "Device", id, v).await?;
-    audit::record(&mut tx, ctx, "Device", id, "edge.credentials_revoked", None, json!({"kind": kind})).await?;
-    tx.commit().await?;
+    k.set_values_tx(&sys(ctx), tx, "Device", id, v).await?;
+    audit::record(tx, ctx, "Device", id, "edge.credentials_revoked", None, json!({"kind": kind})).await?;
     Ok(json!({"revoked": true}))
 }
 
 /// Lets devices of a definition add themselves, with a key and secret every one of them holds, or
 /// stops that. The secret is shown once.
-async fn allow_joining(k: &Kernel, ctx: &Ctx, id: Uuid, allow: bool) -> Result<Value> {
+/// `Device.issue_credentials`, `revoke_credentials` and `settle_charging`, which IoT Edge adds to the platform's
+/// Device. They take the roles the routes always did (Edge Engineer; Edge Engineer or Ops Manager to settle), whatever
+/// else grants on devices, and a device of a site closed to the caller is not there for them.
+pub struct DeviceHook;
+
+#[async_trait]
+impl ferrum_kernel::DocHook for DeviceHook {
+    fn name(&self) -> &'static str {
+        "edge.device"
+    }
+
+    async fn collection(&self, hc: &mut ferrum_kernel::HookCtx<'_>, name: &str, params: &Value) -> Result<Option<Value>> {
+        match name {
+            "claim_device" | "claim_stranger" => Self::claims(hc, name, params).await,
+            "import_devices" | "install_solution" => Self::bulk(hc, name, params).await,
+            _ => Ok(None),
+        }
+    }
+
+    async fn action(&self, hc: &mut ferrum_kernel::HookCtx<'_>, name: &str, doc: &Doc, params: &Value) -> Result<Option<Value>> {
+        if !["issue_credentials", "revoke_credentials", "settle_charging", "set_desired"].contains(&name) {
+            return Ok(None);
+        }
+        // Asking a device for a setting is the ledger's to allow (it asks for the dispatch role), as the route always left it.
+        if name != "set_desired" {
+            may(hc.ctx, if name == "settle_charging" { SETTLE } else { ENGINEER })?;
+        }
+        let id = ferrum_domain::util::id(doc, "id").ok_or_else(|| Error::internal("no id"))?;
+        ferrum_ops::site::device_site(hc.kernel, hc.ctx, id).await?;
+        Ok(Some(match name {
+            "settle_charging" => {
+                let session = params["session"].as_str().and_then(|s| s.parse::<Uuid>().ok()).ok_or_else(|| Error::field("session", "the id of a session"))?;
+                let energy_wh = match &params["energy_wh"] {
+                    Value::Null => None,
+                    Value::String(t) => Some(t.trim().parse::<f64>().map_err(|_| Error::field("energy_wh", "a number of watt-hours"))?),
+                    v => Some(v.as_f64().ok_or_else(|| Error::field("energy_wh", "a number of watt-hours"))?),
+                };
+                let s = crate::charging::Settle {
+                    reference: params["reference"].as_str().unwrap_or_default().to_string(),
+                    energy_wh,
+                    note: params["note"].as_str().map(str::to_string),
+                };
+                crate::charging::settle(hc.ctx, hc.tx, id, session, s).await?
+            }
+            "set_desired" => {
+                let key =
+                    params["key"].as_str().map(str::trim).filter(|k| !k.is_empty() && k.len() <= 200).ok_or_else(|| Error::field("key", "which attribute?"))?;
+                desire_in(hc.tx, hc.ctx, id, key, &json_param(params, "value")?).await?
+            }
+            "issue_credentials" => credentials(hc.kernel, hc.ctx, hc.tx, id, params).await?,
+            _ => revoke(hc.kernel, hc.ctx, hc.tx, id, params["kind"].as_str().filter(|k| !k.is_empty())).await?,
+        }))
+    }
+}
+
+impl DeviceHook {
+    /// Many at once: each row is its own transaction (one that cannot says why and the rest go on), so these use the
+    /// kernel and not the gate's transaction. Edge Engineer's, as the routes took.
+    async fn bulk(hc: &mut ferrum_kernel::HookCtx<'_>, name: &str, params: &Value) -> Result<Option<Value>> {
+        let (k, ctx) = (hc.kernel, hc.ctx);
+        Ok(Some(match name {
+            "import_devices" => {
+                may(ctx, ENGINEER)?;
+                fleet::import(k, ctx, &json!({"csv": params["csv"], "tokens": params["tokens"]})).await?
+            }
+            _ => {
+                may(ctx, ENGINEER)?;
+                let bundle = match params["name"].as_str().filter(|n| !n.is_empty()) {
+                    Some(name) => crate::bundles::shipped().into_iter().find(|s| s.name == name).ok_or_else(|| Error::NotFound(format!("solution {name}")))?,
+                    None => serde_json::from_value(json_param(params, "bundle")?).map_err(|e| Error::invalid(format!("that bundle: {e}")))?,
+                };
+                crate::bundles::install(k, ctx, &bundle).await?
+            }
+        }))
+    }
+
+    /// `Device.claim_device` and `claim_stranger`: no record yet, Edge Engineer as the routes took.
+    async fn claims(hc: &mut ferrum_kernel::HookCtx<'_>, name: &str, params: &Value) -> Result<Option<Value>> {
+        if !["claim_device", "claim_stranger"].contains(&name) {
+            return Ok(None);
+        }
+        may(hc.ctx, ENGINEER)?;
+        Ok(Some(match name {
+            "claim_device" => {
+                let text = |key: &str| params[key].as_str().unwrap_or_default();
+                fleet::claim(hc.kernel, hc.ctx, hc.tx, text("code"), text("secret")).await?
+            }
+            _ => claim(hc.kernel, hc.ctx, hc.tx, params).await?,
+        }))
+    }
+}
+
+/// `DeviceDefinition.allow_joining` and `stop_joining`, in the gate's transaction.
+pub(crate) async fn allow_joining(tx: &mut ferrum_kernel::Tx, ctx: &Ctx, id: Uuid, allow: bool) -> Result<Value> {
     let (key, secret) = (allow.then(new_secret), allow.then(new_secret));
-    let mut tx = k.db.tenant_tx(ctx.tenant).await?;
     let done = sqlx::query("update e_device_definition set provision_key = $3, provision_hash = $4 where tenant_id = $1 and id = $2")
         .bind(ctx.tenant)
         .bind(id)
         .bind(&key)
         .bind(secret.as_deref().map(token_hash))
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?
         .rows_affected();
     if done == 0 {
         return Err(Error::NotFound("definition".into()));
     }
-    audit::record(&mut tx, ctx, "DeviceDefinition", id, if allow { "edge.joining_allowed" } else { "edge.joining_stopped" }, None, json!({})).await?;
-    tx.commit().await?;
+    audit::record(tx, ctx, "DeviceDefinition", id, if allow { "edge.joining_allowed" } else { "edge.joining_stopped" }, None, json!({})).await?;
     Ok(json!({"key": key, "secret": secret}))
 }
 
@@ -435,25 +563,24 @@ async fn connection(k: &Kernel, ctx: &Ctx, id: Uuid) -> Result<Value> {
     }))
 }
 
-async fn claim(k: &Kernel, ctx: &Ctx, b: &Value) -> Result<Value> {
+/// `Device.claim_stranger`, in the gate's transaction.
+async fn claim(k: &Kernel, ctx: &Ctx, tx: &mut ferrum_kernel::Tx, b: &Value) -> Result<Value> {
     let gateway = uuid(b["gateway"].as_str().unwrap_or_default())?;
     let code = b["code"].as_str().unwrap_or_default().trim();
     if code.is_empty() {
         return Err(Error::field("code", "which device?"));
     }
-    let mut tx = k.db.tenant_tx(ctx.tenant).await?;
     let site: Option<Option<Uuid>> =
-        sqlx::query_scalar("select site from e_device where tenant_id = $1 and id = $2").bind(ctx.tenant).bind(gateway).fetch_optional(&mut *tx).await?;
+        sqlx::query_scalar("select site from e_device where tenant_id = $1 and id = $2").bind(ctx.tenant).bind(gateway).fetch_optional(&mut **tx).await?;
     let site = site.ok_or_else(|| Error::NotFound("gateway".into()))?;
     let doc = json!({"device_name": b["name"].as_str().unwrap_or(code), "device_code": code, "kind": b["kind"].as_str().unwrap_or("Machine"), "site": site, "gateway": gateway, "edge_definition": b["definition"]});
-    let made = k.insert_tx(ctx, &mut tx, "Device", doc.as_object().cloned().unwrap_or_default()).await?;
+    let made = k.insert_tx(ctx, tx, "Device", doc.as_object().cloned().unwrap_or_default()).await?;
     sqlx::query("delete from edge_stranger where tenant_id = $1 and gateway_id = $2 and code = $3")
         .bind(ctx.tenant)
         .bind(gateway)
         .bind(code)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
-    tx.commit().await?;
     Ok(json!({"id": made.get("id")}))
 }
 
@@ -483,30 +610,30 @@ async fn alarm_list(k: &Kernel, ctx: &Ctx, all: bool) -> Result<Value> {
 /// definition, so anything a definition can read can be drawn.
 /// A link to a dashboard for people with no account. Only its hash is kept, so the link is shown once,
 /// and a new one ends the old one.
-async fn share(k: &Kernel, ctx: &Ctx, id: Uuid) -> Result<Value> {
+/// `EdgeDashboard.share`, in the gate's transaction.
+pub(crate) async fn share(tx: &mut ferrum_kernel::Tx, ctx: &Ctx, id: Uuid) -> Result<Value> {
     let mut raw = [0u8; 24];
     rand::rng().fill_bytes(&mut raw);
     let token = hex::encode(raw);
-    set_share(k, ctx, id, Some(&token_hash(&token))).await?;
+    set_share(tx, ctx, id, Some(&token_hash(&token))).await?;
     Ok(json!({"token": token}))
 }
 
-async fn set_share(k: &Kernel, ctx: &Ctx, id: Uuid, hash: Option<&str>) -> Result<()> {
-    let mut tx = k.db.tenant_tx(ctx.tenant).await?;
+/// `EdgeDashboard.unshare` with no hash.
+pub(crate) async fn set_share(tx: &mut ferrum_kernel::Tx, ctx: &Ctx, id: Uuid, hash: Option<&str>) -> Result<()> {
     let done = sqlx::query(
         "update e_edge_dashboard set shared_hash = $3, shared_at = case when $3::text is null then null else now() end where tenant_id = $1 and id = $2",
     )
     .bind(ctx.tenant)
     .bind(id)
     .bind(hash)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?
     .rows_affected();
     if done == 0 {
         return Err(Error::NotFound("dashboard".into()));
     }
-    audit::record(&mut tx, ctx, "EdgeDashboard", id, if hash.is_some() { "edge.board_shared" } else { "edge.board_unshared" }, None, json!({})).await?;
-    tx.commit().await?;
+    audit::record(tx, ctx, "EdgeDashboard", id, if hash.is_some() { "edge.board_shared" } else { "edge.board_unshared" }, None, json!({})).await?;
     Ok(())
 }
 
@@ -605,30 +732,26 @@ async fn signed_in(k: &Kernel, ctx: &Ctx, req: &SiteRequest) -> Result<SiteRespo
             crate::platform_flows::traces(k, ctx, uuid(id)?, since).await?
         }
         ("POST", ["flows", id, "simulate"]) => {
-            may(ctx, ENGINEER)?;
-            return simulate_flow(k, ctx, uuid(id)?, &body(req)?).await.map(ok);
+            let b = body(req)?;
+            let script = if b["script"].is_null() { Value::Null } else { json!(b["script"].to_string()) };
+            through(k, ctx, req, "edge.edge_flow.simulate", uuid(id)?, json!({"script": script, "until": b["until"]})).await?
         }
         ("GET", ["devices"]) => {
             may(ctx, READ)?;
             fleet::list(k, ctx, &fleet::Selection::from_query(&req.query)).await?
         }
         ("POST", ["devices", "claim"]) => {
-            may(ctx, ENGINEER)?;
             let b = body(req)?;
-            fleet::claim(k, ctx, b["code"].as_str().unwrap_or_default(), b["secret"].as_str().unwrap_or_default()).await?
+            through(k, ctx, req, "edge.device.claim_device", None::<Uuid>, json!({"code": b["code"], "secret": b["secret"]})).await?
         }
         ("GET", ["solutions"]) => {
             may(ctx, READ)?;
             json!({"solutions": crate::bundles::shipped()})
         }
         ("POST", ["solutions", "install"]) => {
-            may(ctx, ENGINEER)?;
             let b = body(req)?;
-            let bundle = match b["name"].as_str() {
-                Some(name) => crate::bundles::shipped().into_iter().find(|s| s.name == name).ok_or_else(|| Error::NotFound(format!("solution {name}")))?,
-                None => serde_json::from_value(b["bundle"].clone()).map_err(|e| Error::invalid(format!("that bundle: {e}")))?,
-            };
-            crate::bundles::install(k, ctx, &bundle).await?
+            through(k, ctx, req, "edge.device.install_solution", None::<Uuid>, given(vec![("name", b["name"].clone()), ("bundle", as_text(&b["bundle"]))]))
+                .await?
         }
         ("GET", ["solutions", "export"]) => {
             may(ctx, ENGINEER)?;
@@ -645,14 +768,18 @@ async fn signed_in(k: &Kernel, ctx: &Ctx, req: &SiteRequest) -> Result<SiteRespo
             crate::charging::list(k, ctx, device).await?
         }
         ("POST", ["charging", id, "settle"]) => {
-            may(ctx, SETTLE)?;
+            let session = uuid(id)?;
+            let mut tx = k.db.tenant_tx(ctx.tenant).await?;
+            let charger: Option<Uuid> = sqlx::query_scalar("select device_id from edge_charging_session where tenant_id = $1 and id = $2")
+                .bind(ctx.tenant)
+                .bind(session)
+                .fetch_optional(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            let charger = charger.ok_or_else(|| Error::NotFound("session".into()))?;
             let b = body(req)?;
-            let s = crate::charging::Settle {
-                reference: b["reference"].as_str().unwrap_or_default().to_string(),
-                energy_wh: b["energy_wh"].as_f64(),
-                note: b["note"].as_str().map(str::to_string),
-            };
-            crate::charging::settle(k, ctx, uuid(id)?, s).await?
+            let params = json!({"session": session, "reference": b["reference"], "energy_wh": b["energy_wh"], "note": b["note"]});
+            through(k, ctx, req, "edge.device.settle_charging", charger, params).await?
         }
         ("GET", ["fleet"]) => {
             may(ctx, READ)?;
@@ -685,8 +812,8 @@ async fn signed_in(k: &Kernel, ctx: &Ctx, req: &SiteRequest) -> Result<SiteRespo
             fleet::availability(k, ctx, uuid(id)?, req.query.get("days").and_then(Value::as_str).and_then(|d| d.parse().ok()).unwrap_or(7)).await?
         }
         ("POST", ["devices", "import"]) => {
-            may(ctx, ENGINEER)?;
-            fleet::import(k, ctx, &body(req)?).await?
+            let b = body(req)?;
+            through(k, ctx, req, "edge.device.import_devices", None::<Uuid>, given(vec![("csv", b["csv"].clone()), ("tokens", b["tokens"].clone())])).await?
         }
         ("POST", ["fleet", "command"]) => {
             may(ctx, READ)?;
@@ -715,74 +842,41 @@ async fn signed_in(k: &Kernel, ctx: &Ctx, req: &SiteRequest) -> Result<SiteRespo
             let plan = crate::data::plan(&board, b["vars"].as_object().unwrap_or(&Map::new()), b["last_secs"].as_i64().unwrap_or(3600));
             crate::data::board(k, ctx, &plan).await?
         }
-        ("POST", ["boards", id, "share"]) => {
-            may(ctx, ENGINEER)?;
-            share(k, ctx, uuid(id)?).await?
-        }
-        ("DELETE", ["boards", id, "share"]) => {
-            may(ctx, ENGINEER)?;
-            set_share(k, ctx, uuid(id)?, None).await?;
-            json!({"shared": false})
-        }
+        ("POST", ["boards", id, "share"]) => through(k, ctx, req, "edge.edge_dashboard.share", uuid(id)?, json!({})).await?,
+        ("DELETE", ["boards", id, "share"]) => through(k, ctx, req, "edge.edge_dashboard.unshare", uuid(id)?, json!({})).await?,
         ("PUT", ["devices", id, "desired"]) => {
-            may(ctx, READ)?;
             let b = body(req)?;
-            let key = b["key"].as_str().filter(|k| !k.is_empty() && k.len() <= 200).ok_or_else(|| Error::field("key", "which attribute?"))?;
-            desire(k, ctx, uuid(id)?, key, &b["value"]).await?
+            through(k, ctx, req, "edge.device.set_desired", uuid(id)?, given(vec![("key", b["key"].clone()), ("value", as_text(&b["value"]))])).await?
         }
-        ("POST", ["devices", id, "token"]) => {
-            may(ctx, ENGINEER)?;
-            new_token(k, ctx, uuid(id)?).await?
-        }
-        ("POST", ["definitions", id, "provisioning"]) => {
-            may(ctx, ENGINEER)?;
-            allow_joining(k, ctx, uuid(id)?, true).await?
-        }
-        ("DELETE", ["definitions", id, "provisioning"]) => {
-            may(ctx, ENGINEER)?;
-            allow_joining(k, ctx, uuid(id)?, false).await?
-        }
+        ("POST", ["devices", id, "token"]) => through(k, ctx, req, "edge.device.issue_credentials", uuid(id)?, json!({"kind": "token"})).await?,
+        ("POST", ["definitions", id, "provisioning"]) => through(k, ctx, req, "edge.device_definition.allow_joining", uuid(id)?, json!({})).await?,
+        ("DELETE", ["definitions", id, "provisioning"]) => through(k, ctx, req, "edge.device_definition.stop_joining", uuid(id)?, json!({})).await?,
         ("GET", ["devices", id, "connection"]) => {
             may(ctx, READ)?;
             connection(k, ctx, uuid(id)?).await?
         }
         ("POST", ["devices", id, "credentials"]) => {
-            may(ctx, ENGINEER)?;
-            credentials(k, ctx, uuid(id)?, &body(req)?).await?
+            let b = body(req)?;
+            let params = json!({"kind": b["kind"], "client_id": b["client_id"], "username": b["username"], "certificate": b["certificate"]});
+            through(k, ctx, req, "edge.device.issue_credentials", uuid(id)?, params).await?
         }
         ("DELETE", ["devices", id, "credentials"]) => {
-            may(ctx, ENGINEER)?;
-            revoke(k, ctx, uuid(id)?, req.query.get("kind").and_then(Value::as_str)).await?
+            let kind = req.query.get("kind").cloned().unwrap_or(Value::Null);
+            through(k, ctx, req, "edge.device.revoke_credentials", uuid(id)?, json!({"kind": kind})).await?
         }
         ("POST", ["strangers", "claim"]) => {
-            may(ctx, ENGINEER)?;
-            claim(k, ctx, &body(req)?).await?
-        }
-        ("POST", ["alarms", id, "acknowledge"]) => {
-            may(ctx, ENGINEER)?;
             let b = body(req)?;
-            crate::alarms::acknowledge(k, ctx, uuid(id)?, b["note"].as_str()).await?
+            let params = json!({"gateway": b["gateway"], "code": b["code"], "name": b["name"], "kind": b["kind"], "definition": b["definition"]});
+            through(k, ctx, req, "edge.device.claim_stranger", None::<Uuid>, params).await?
         }
-        ("POST", ["alarms", id, "clear"]) => {
-            may(ctx, ENGINEER)?;
-            crate::alarms::clear(k, ctx, uuid(id)?, body(req)?["note"].as_str()).await?
-        }
-        ("POST", ["alarms", id, "assign"]) => {
-            may(ctx, ENGINEER)?;
-            let user = match body(req)?["user"].as_str() {
-                Some(u) => Some(uuid(u)?),
-                None => None,
-            };
-            crate::alarms::assign(k, ctx, uuid(id)?, user).await?
-        }
+        ("POST", ["alarms", id, "acknowledge"]) => through(k, ctx, req, "edge.edge_alarm.acknowledge", uuid(id)?, json!({"note": body(req)?["note"]})).await?,
+        ("POST", ["alarms", id, "clear"]) => through(k, ctx, req, "edge.edge_alarm.clear", uuid(id)?, json!({"note": body(req)?["note"]})).await?,
+        ("POST", ["alarms", id, "assign"]) => through(k, ctx, req, "edge.edge_alarm.assign", uuid(id)?, json!({"user": body(req)?["user"]})).await?,
         ("POST", ["alarms", id, "shelve"]) => {
-            may(ctx, ENGINEER)?;
-            crate::alarms::shelve(k, ctx, uuid(id)?, body(req)?["minutes"].as_i64().unwrap_or(0)).await?
+            let minutes = body(req)?["minutes"].as_i64().unwrap_or(0);
+            through(k, ctx, req, "edge.edge_alarm.shelve", uuid(id)?, json!({"minutes": minutes})).await?
         }
-        ("POST", ["alarms", id, "note"]) => {
-            may(ctx, ENGINEER)?;
-            crate::alarms::comment(k, ctx, uuid(id)?, body(req)?["text"].as_str()).await?
-        }
+        ("POST", ["alarms", id, "note"]) => through(k, ctx, req, "edge.edge_alarm.comment", uuid(id)?, json!({"text": body(req)?["text"]})).await?,
         ("GET", ["alarms", id]) => {
             may(ctx, READ)?;
             crate::alarms::detail(k, ctx, uuid(id)?).await?
@@ -813,12 +907,12 @@ fn try_flow(text: &str, used: &[(String, String)], b: &Value) -> Value {
 }
 
 /// Simulating a version is what lets it go for review, and only a run that worked counts.
-async fn simulate_flow(k: &Kernel, ctx: &Ctx, id: Uuid, b: &Value) -> Result<Value> {
-    let mut tx = k.db.tenant_tx(ctx.tenant).await?;
+/// `EdgeFlow.simulate`, in the gate's transaction.
+pub(crate) async fn simulate_flow(k: &Kernel, ctx: &Ctx, tx: &mut ferrum_kernel::Tx, id: Uuid, b: &Value) -> Result<Value> {
     let text: Option<Option<String>> =
-        sqlx::query_scalar("select body from e_edge_flow where tenant_id = $1 and id = $2").bind(ctx.tenant).bind(id).fetch_optional(&mut *tx).await?;
+        sqlx::query_scalar("select body from e_edge_flow where tenant_id = $1 and id = $2").bind(ctx.tenant).bind(id).fetch_optional(&mut **tx).await?;
     let text = text.ok_or_else(|| Error::NotFound("flow".into()))?.unwrap_or_default();
-    let used = crate::usable_flows(&mut tx, ctx.tenant, id).await?;
+    let used = crate::usable_flows(tx, ctx.tenant, id).await?;
     let result = try_flow(&text, &used, b);
     let moments = result["moments"].as_array().map_or(0, Vec::len);
     if result["ok"] == json!(true) {
@@ -827,9 +921,8 @@ async fn simulate_flow(k: &Kernel, ctx: &Ctx, id: Uuid, b: &Value) -> Result<Val
         }
         let mut values = Doc::new();
         values.insert("simulated_digest".into(), result["digest"].clone());
-        k.set_values_tx(&sys(ctx), &mut tx, "EdgeFlow", id, values).await?;
+        k.set_values_tx(&sys(ctx), tx, "EdgeFlow", id, values).await?;
     }
-    tx.commit().await?;
     Ok(result)
 }
 
@@ -951,6 +1044,13 @@ async fn ingest(k: &Kernel, req: &SiteRequest) -> Result<SiteResponse> {
 #[async_trait]
 impl Site for EdgeSite {
     async fn handle(&self, k: &Kernel, req: SiteRequest) -> Result<SiteResponse> {
+        // A shared dashboard's link is the whole right, so whoever brings it is served alike: a site's
+        // signed-in customer, or a member, gets what anyone with the link gets.
+        if req.method == "GET"
+            && let Some(token) = req.path.trim_matches('/').strip_prefix("shared/")
+        {
+            return shared(k, &req, token).await;
+        }
         if let Some(ctx) = req.user.clone() {
             return signed_in(k, &ctx, &req).await;
         }
@@ -958,10 +1058,6 @@ impl Site for EdgeSite {
         match (req.method.as_str(), path.as_str()) {
             ("POST", "config") => gateway_config(k, &req).await,
             ("POST", "ingest") => ingest(k, &req).await,
-            ("GET", other) => match other.strip_prefix("shared/") {
-                Some(token) => shared(k, &req, token).await,
-                None => Err(Error::NotFound("route".into())),
-            },
             _ => Err(Error::NotFound("route".into())),
         }
     }

@@ -188,6 +188,20 @@ async fn scenario() {
     let errors = t.get(&viewer, &format!("/alarms/{far}"), json!({})).await.unwrap();
     assert!(errors["notices"].as_array().unwrap().iter().any(|n| n["error"].as_str().is_some_and(|e| !e.is_empty())), "it says why: {errors}");
 
+    // ───── the same operations through the gate, for an agent or a program ─────
+    let gate = |name: &str, input: serde_json::Value, key: &str| {
+        ferrum_kernel::capability::Invocation::new(format!("edge.edge_alarm.{name}"), input).key(key.to_string())
+    };
+    assert!(t.k.invoke(&viewer, gate("acknowledge", json!({"id": far, "params": {}}), "viewer-ack-1")).await.is_err(), "a viewer looks, there too");
+    let first = t.k.invoke(&engineer, gate("acknowledge", json!({"id": far, "params": {"note": "seen"}}), "eng-ack-1")).await.unwrap();
+    assert_eq!((first.repeated, first.result["status"].as_str()), (false, Some("Acknowledged")));
+    let again = t.k.invoke(&engineer, gate("acknowledge", json!({"id": far, "params": {"note": "seen"}}), "eng-ack-1")).await.unwrap();
+    assert!(again.repeated, "a repeat under its key is told so, and nothing is done twice");
+    t.k.invoke(&engineer, gate("comment", json!({"id": far, "params": {"text": "from a program"}}), "eng-note-1")).await.unwrap();
+    let seen = t.get(&viewer, &format!("/alarms/{far}"), json!({})).await.unwrap();
+    assert!(seen.to_string().contains("from a program"), "on its timeline like a person's: {seen}");
+    assert!(t.k.invoke(&engineer, gate("shelve", json!({"id": far, "params": {"minutes": 100_000}}), "eng-shelve-1")).await.is_err(), "a week at most");
+
     // ───── a gateway that stops talking cannot say so itself, so this does ─────
     let quiet = t.system();
     let mut tx = t.tx().await;

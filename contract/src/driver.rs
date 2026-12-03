@@ -1281,8 +1281,14 @@ fn check_template(what: &str, template: &str) -> Result<(), String> {
 }
 
 fn check_step(what: &str, step: &Step, scheme: Option<&str>) -> Result<(), String> {
-    if let Some(h) = &step.hex {
-        hex::decode(h.replace(' ', "")).map_err(|e| format!("{what}: hex: {e}"))?;
+    // Hex with placeholders (bytes made elsewhere, as a till's receipt) is a template: it is decoded
+    // when the command is rendered, and only an unknown placeholder can be refused now.
+    match &step.hex {
+        Some(h) if h.contains('{') => check_template(what, h)?,
+        Some(h) => {
+            hex::decode(h.replace(' ', "")).map_err(|e| format!("{what}: hex: {e}"))?;
+        }
+        None => {}
     }
     for path in [&step.get, &step.post, &step.put, &step.patch, &step.delete, &step.topic].into_iter().flatten() {
         check_template(what, path)?;
@@ -1520,6 +1526,24 @@ mod tests {
 
     fn def(text: &str) -> Compiled {
         parse(text).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    #[test]
+    fn hex_placeholder_saves() {
+        // Bytes made elsewhere (a till's receipt) come as hex in the payload: the step is a template.
+        let printer = def("name: p\nconnect: tcp://printer:9100\ncommands:\n  receipt.print: {hex: \"{payload.hex}\", once: true}\n");
+        assert_eq!(printer.command("receipt.print").unwrap().step.hex.as_deref(), Some("{payload.hex}"));
+        def("name: p\nconnect: tcp://printer:9100\ncommands:\n  a: {hex: \"1b 40 {payload.hex} 0a\", once: true}\n");
+        // A placeholder with no root behind it is still refused at save.
+        let wrong = parse("name: p\nconnect: tcp://printer:9100\ncommands:\n  a: {hex: \"{paylod.hex}\", once: true}\n").err().expect("refused");
+        assert!(wrong.contains("paylod"), "{wrong}");
+    }
+
+    #[test]
+    fn hex_literal_still_checked() {
+        def("name: p\nconnect: tcp://printer:9100\ncommands:\n  a: {hex: \"1b 40 0a\", once: true}\n");
+        let bad = parse("name: p\nconnect: tcp://printer:9100\ncommands:\n  a: {hex: \"1b 4z\", once: true}\n").err().expect("refused");
+        assert!(bad.contains("hex"), "{bad}");
     }
 
     #[test]

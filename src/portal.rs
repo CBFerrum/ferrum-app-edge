@@ -135,7 +135,10 @@ async fn acknowledge(k: &Kernel, ctx: &Ctx, id: Uuid, note: Option<&str>) -> Res
     tx.commit().await?;
     let device = device.flatten().ok_or_else(|| Error::NotFound("alarm".into()))?;
     device_of(k, ctx, device).await.map_err(|_| Error::NotFound("alarm".into()))?;
-    crate::alarms::acknowledge(k, ctx, id, note).await
+    let mut tx = k.db.tenant_tx(ctx.tenant).await?;
+    let done = crate::alarms::acknowledge(k, ctx, &mut tx, id, note).await?;
+    tx.commit().await?;
+    Ok(done)
 }
 
 fn uuid(seg: &str) -> Result<Uuid> {

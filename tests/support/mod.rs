@@ -74,8 +74,17 @@ pub async fn boot() -> Arc<Kernel> {
 
 pub async fn boot_with(settings: KernelSettings) -> Arc<Kernel> {
     let url = std::env::var("FERRUM_EDGE_TEST_DATABASE_URL").unwrap_or_else(|_| "postgres://ferrum:ferrum@localhost:5432/ferrum_edge_test".into());
-    let db = Db::connect(DbConfig { url, max_connections: 10, ..Default::default() }).await.expect("connect");
-    sqlx::raw_sql("drop schema if exists public cascade; create schema public;").execute(&db.pool).await.expect("reset");
+    let db = Db::connect(DbConfig { url: url.clone(), max_connections: 10, ..Default::default() }).await.expect("connect");
+    sqlx::raw_sql("drop schema if exists vault cascade; drop schema if exists public cascade; create schema public;").execute(&db.pool).await.expect("reset");
+    // A secret parameter's receipt is digested with the workspace's key, from the vault: opened as a server opens it,
+    // with the database password, Argon2id kept cheap for tests.
+    let opener = ferrum_kernel::vault::Opener {
+        database_url: url.clone(),
+        file: "/nonexistent/root.key".into(),
+        kdf: ferrum_kernel::vault::Kdf { m_kib: 64, t: 1, p: 1 },
+        ..Default::default()
+    };
+    ferrum_kernel::vault::open(&db, opener, false).await.expect("the vault");
     let mut packages = ferrum_domain::packages().expect("packages");
     packages.extend(ferrum_ops::packages().expect("ops"));
     packages.extend(ferrum_app_edge::packages().expect("edge"));
@@ -122,6 +131,15 @@ impl T {
         let site = self.k.hooks.site("edge").unwrap().clone();
         let r = site.handle(&self.k, request(self, None, "GET", path, Map::new(), vec![])).await.expect("answered");
         (r.status, serde_json::from_slice(&r.body).unwrap_or(Value::Null))
+    }
+
+    /// The same `GET` from someone signed in (a site's customer or a member): a public page answers it alike.
+    pub async fn visit_as(&self, ctx: &Ctx, path: &str) -> (u16, Value) {
+        let site = self.k.hooks.site("edge").unwrap().clone();
+        match site.handle(&self.k, request(self, Some(ctx), "GET", path, Map::new(), vec![])).await {
+            Ok(r) => (r.status, serde_json::from_slice(&r.body).unwrap_or(Value::Null)),
+            Err(e) => (e.status(), Value::Null),
+        }
     }
 
     /// This workspace as the system, for what runs with nobody at the keyboard.

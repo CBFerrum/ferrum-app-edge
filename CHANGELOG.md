@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.8.0
+
+Needs Ferrum 0.4.0 at the platform's main of 2 December 2026 (collection operations on an app's own records). No
+database migration; the package is 0.5.1 (a time zone on a report schedule).
+
+- **One path for people and agents.** Every action people can press carries a contract and declares its parameters.
+  Acknowledging, clearing, assigning, shelving and noting an alarm, sharing and unsharing a dashboard, letting devices of
+  a definition add themselves, giving a device a way in and taking it away, simulating a flow, settling a charging
+  session, claiming a device or making one of a stranger, asking one or many devices for a command or a setting,
+  importing devices and installing a solution are declared operations; the routes call them as the person. Each takes
+  the role its route always did, and a repeat under one key answers `repeated`. A token, password or import token is
+  shown once. A value that may be any JSON (a setting's value, a selection, a payload, a bundle) is given as its text.
+- **A shared dashboard's link serves a signed-in person as anyone.** A site session or a staff session no longer turns
+  the link into a 404.
+- **Hex with placeholders saves.** `hex: "{payload.hex}"` is decoded when the command is sent, so a till's bytes reach a
+  printer as sent; a `receipt-printer` template ships (50 definitions).
+- **A scheduled report reaches people as they may read it.** A recipient is a member of the workspace; each report runs
+  as that member, a departed or disabled one is skipped and the schedule says so, and the send hour follows the site's
+  time zone through summer time (`Time Zone`; minutes from UTC stay for older schedules).
+- **IoT Edge installs on its own** (`installable: true`).
+- **What an agent's call is.** Every entity and action says whether it moves money, decides or sends, and its tables are
+  declared; the commands to devices, a device's ways in, claims, charging settlement, publishing and approving are a
+  person's decisions.
+
 ## 0.7.0
 
 Needs Ferrum 0.4.0 (apps' upkeep runs one workspace at a time, on whichever replica is free).

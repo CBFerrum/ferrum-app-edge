@@ -121,4 +121,24 @@ async fn scenario() {
     t.k.set_user_roles(&t.admin, t.admin.user, &["Ops Manager".to_string()]).await.unwrap();
     let manager = t.k.load_ctx(t.tenant, t.admin.user, None, "it".into()).await.unwrap();
     t.api(&manager, "POST", &format!("/charging/{clean}/settle"), json!({"reference": "INV-3"})).await.expect("and settles, given it");
+
+    // The same operation through the gate, for an agent or a program: one charger's sessions only, and once.
+    let cp1: Uuid = new["device_id"].as_str().unwrap().parse().unwrap();
+    let cp2 = id_of(&t.insert("Device", json!({"device_name": "CP-2", "device_code": "CP-2", "kind": "Machine", "site": site})).await);
+    let ended = id_of_session(&new);
+    let settle = |charger: Uuid, key: &str| {
+        ferrum_kernel::capability::Invocation::new("edge.device.settle_charging", json!({"id": charger, "params": {"session": ended, "reference": "INV-4"}}))
+            .key(key.to_string())
+    };
+    assert!(t.k.invoke(&operator, settle(cp2, "settle-other")).await.is_err(), "not that charger's session");
+    assert!(t.k.invoke(&viewer, settle(cp1, "settle-viewer")).await.is_err(), "a viewer does not settle, there either");
+    let once = t.k.invoke(&operator, settle(cp1, "settle-1")).await.unwrap();
+    assert_eq!((once.repeated, once.result["state"].as_str()), (false, Some("settled")), "{:?}", once.result);
+    let again = t.k.invoke(&operator, settle(cp1, "settle-1")).await.unwrap();
+    assert!(again.repeated, "a repeat under its key is told so");
+    assert!(t.k.invoke(&operator, settle(cp1, "settle-2")).await.is_err(), "and a second settling under another key is refused: it settled once");
+    let mut tx = t.tx().await;
+    let audited: i64 = sqlx::query_scalar("select count(*) from audit_event where action = 'edge.charging.settled'").fetch_one(&mut *tx).await.unwrap();
+    assert_eq!(audited, 4, "once each: INV-1, INV-2, INV-3, INV-4");
+    drop(tx);
 }

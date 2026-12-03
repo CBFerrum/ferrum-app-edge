@@ -257,12 +257,11 @@ pub async fn import(k: &Kernel, ctx: &Ctx, b: &Value) -> Result<Value> {
 
 /// A person showing they hold a device: the secret it said it could be claimed with, in time. It
 /// says who holds it and nothing more: it still has to be commissioned before it takes work.
-pub async fn claim(k: &Kernel, ctx: &Ctx, code: &str, secret: &str) -> Result<Value> {
-    let mut tx = k.db.tenant_tx(ctx.tenant).await?;
+pub async fn claim(k: &Kernel, ctx: &Ctx, tx: &mut ferrum_kernel::Tx, code: &str, secret: &str) -> Result<Value> {
     let found: Option<(Uuid, String)> = sqlx::query_as("select id, lifecycle from e_device where tenant_id = $1 and device_code = $2")
         .bind(ctx.tenant)
         .bind(code)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?;
     let hash = hex::encode(Sha256::digest(secret.as_bytes()));
     let offered: Option<Value> = sqlx::query_scalar(
@@ -272,17 +271,14 @@ pub async fn claim(k: &Kernel, ctx: &Ctx, code: &str, secret: &str) -> Result<Va
     .bind(ctx.tenant)
     .bind(found.as_ref().map(|f| f.0))
     .bind(&hash)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await?;
     // One answer for every way of being wrong, so that this says nothing about which devices exist.
     let (Some((device, lifecycle)), Some(_)) = (found, offered) else { return Err(Error::Forbidden("that device cannot be claimed with that".into())) };
-    tx.commit().await?;
     if lifecycle == "Imported" {
-        ferrum_ops::devices::set_lifecycle(k, ctx, device, ferrum_ops::contract::Lifecycle::Claimed, "claimed with its own secret").await?;
+        ferrum_ops::devices::set_lifecycle_tx(k, ctx, tx, device, ferrum_ops::contract::Lifecycle::Claimed, "claimed with its own secret").await?;
     }
-    let mut tx = k.db.tenant_tx(ctx.tenant).await?;
-    ferrum_kernel::audit::record(&mut tx, ctx, "Device", device, "edge.claimed", None, json!({"by": ctx.email})).await?;
-    tx.commit().await?;
+    ferrum_kernel::audit::record(tx, ctx, "Device", device, "edge.claimed", None, json!({"by": ctx.email})).await?;
     Ok(json!({"device": device}))
 }
 

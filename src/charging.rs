@@ -187,16 +187,17 @@ pub struct Settle {
 
 /// Makes a stopped session money. Clean evidence settles itself on a person's word. Anything else takes a
 /// figure and a reason from them, which stays on the session and on the record.
-pub async fn settle(k: &Kernel, ctx: &Ctx, id: Uuid, s: Settle) -> Result<Value> {
+/// `Device.settle_charging`, in the gate's transaction: the session must be this charger's.
+pub async fn settle(ctx: &Ctx, tx: &mut Tx, charger: Uuid, id: Uuid, s: Settle) -> Result<Value> {
     if s.reference.trim().is_empty() {
         return Err(Error::field("reference", "what this settles against"));
     }
-    let mut tx = k.db.tenant_tx(ctx.tenant).await?;
     let row: Option<(String, Option<f64>, Value)> =
-        sqlx::query_as("select state, energy_wh::float8, flags from edge_charging_session where tenant_id = $1 and id = $2 for update")
+        sqlx::query_as("select state, energy_wh::float8, flags from edge_charging_session where tenant_id = $1 and id = $2 and device_id = $3 for update")
             .bind(ctx.tenant)
             .bind(id)
-            .fetch_optional(&mut *tx)
+            .bind(charger)
+            .fetch_optional(&mut **tx)
             .await?;
     let (state, energy, flags) = row.ok_or_else(|| Error::NotFound("session".into()))?;
     if state != "stopped" {
@@ -220,10 +221,10 @@ pub async fn settle(k: &Kernel, ctx: &Ctx, id: Uuid, s: Settle) -> Result<Value>
     .bind(ctx.user)
     .bind(s.reference.trim())
     .bind(&s.note)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
     audit::record(
-        &mut tx,
+        tx,
         ctx,
         "ChargingSession",
         id,
@@ -232,6 +233,5 @@ pub async fn settle(k: &Kernel, ctx: &Ctx, id: Uuid, s: Settle) -> Result<Value>
         json!({"energy_wh": settled, "flags": flags, "note": s.note, "reference": s.reference}),
     )
     .await?;
-    tx.commit().await?;
     Ok(json!({"state": "settled", "energy_wh": settled}))
 }

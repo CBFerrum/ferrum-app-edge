@@ -71,9 +71,8 @@ async fn locked_status(tx: &mut Tx, tenant: Uuid, id: Uuid) -> Result<String> {
     Ok(status.ok_or_else(|| Error::NotFound("alarm".into()))?.unwrap_or_default())
 }
 
-pub async fn acknowledge(k: &Kernel, ctx: &Ctx, id: Uuid, text: Option<&str>) -> Result<Value> {
-    let mut tx = k.db.tenant_tx(ctx.tenant).await?;
-    let status = locked_status(&mut tx, ctx.tenant, id).await?;
+pub async fn acknowledge(k: &Kernel, ctx: &Ctx, tx: &mut Tx, id: Uuid, text: Option<&str>) -> Result<Value> {
+    let status = locked_status(tx, ctx.tenant, id).await?;
     if status != "Active" {
         return Err(Error::invalid(format!("this alarm is {status}")));
     }
@@ -82,45 +81,41 @@ pub async fn acknowledge(k: &Kernel, ctx: &Ctx, id: Uuid, text: Option<&str>) ->
     v.insert("acknowledged_by".into(), json!(ctx.email));
     v.insert("acknowledged_at".into(), json!(Utc::now().to_rfc3339()));
     v.insert("note".into(), json!(text));
-    k.set_values_tx(&sys(ctx), &mut tx, "EdgeAlarm", id, v).await?;
-    note(&mut tx, ctx.tenant, id, &ctx.email, "Acknowledged", text).await?;
-    notices::stand_down(&mut tx, ctx, id).await?;
-    let alarm = load(&mut tx, ctx.tenant, id).await?;
-    notices::alarm_changed(&mut tx, ctx, &alarm, notices::ACKNOWLEDGED, Utc::now()).await?;
-    tx.commit().await?;
+    k.set_values_tx(&sys(ctx), tx, "EdgeAlarm", id, v).await?;
+    note(tx, ctx.tenant, id, &ctx.email, "Acknowledged", text).await?;
+    notices::stand_down(tx, ctx, id).await?;
+    let alarm = load(tx, ctx.tenant, id).await?;
+    notices::alarm_changed(tx, ctx, &alarm, notices::ACKNOWLEDGED, Utc::now()).await?;
     Ok(json!({"status": "Acknowledged"}))
 }
 
 /// Closes an alarm by hand, for when nothing will ever report that the condition went. It says who
 /// did: the equipment did not.
-pub async fn clear(k: &Kernel, ctx: &Ctx, id: Uuid, text: Option<&str>) -> Result<Value> {
+pub async fn clear(k: &Kernel, ctx: &Ctx, tx: &mut Tx, id: Uuid, text: Option<&str>) -> Result<Value> {
     let text = text.map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| Error::field("note", "say why it can be closed"))?;
-    let mut tx = k.db.tenant_tx(ctx.tenant).await?;
-    if locked_status(&mut tx, ctx.tenant, id).await? == "Cleared" {
+    if locked_status(tx, ctx.tenant, id).await? == "Cleared" {
         return Err(Error::invalid("this alarm has cleared"));
     }
     let mut v = Doc::new();
     v.insert("status".into(), json!("Cleared"));
     v.insert("cleared_at".into(), json!(Utc::now().to_rfc3339()));
     v.insert("cleared_by".into(), json!(ctx.email));
-    k.set_values_tx(&sys(ctx), &mut tx, "EdgeAlarm", id, v).await?;
-    note(&mut tx, ctx.tenant, id, &ctx.email, "Closed by hand", Some(text)).await?;
-    notices::stand_down(&mut tx, ctx, id).await?;
-    let alarm = load(&mut tx, ctx.tenant, id).await?;
-    notices::alarm_changed(&mut tx, ctx, &alarm, notices::CLEARED, Utc::now()).await?;
-    tx.commit().await?;
+    k.set_values_tx(&sys(ctx), tx, "EdgeAlarm", id, v).await?;
+    note(tx, ctx.tenant, id, &ctx.email, "Closed by hand", Some(text)).await?;
+    notices::stand_down(tx, ctx, id).await?;
+    let alarm = load(tx, ctx.tenant, id).await?;
+    notices::alarm_changed(tx, ctx, &alarm, notices::CLEARED, Utc::now()).await?;
     Ok(json!({"status": "Cleared"}))
 }
 
-pub async fn assign(k: &Kernel, ctx: &Ctx, id: Uuid, user: Option<Uuid>) -> Result<Value> {
-    let mut tx = k.db.tenant_tx(ctx.tenant).await?;
-    locked_status(&mut tx, ctx.tenant, id).await?;
+pub async fn assign(k: &Kernel, ctx: &Ctx, tx: &mut Tx, id: Uuid, user: Option<Uuid>) -> Result<Value> {
+    locked_status(tx, ctx.tenant, id).await?;
     let email: Option<String> = match user {
         Some(user) => Some(
             sqlx::query_scalar("select email from app_user where tenant_id = $1 and id = $2")
                 .bind(ctx.tenant)
                 .bind(user)
-                .fetch_optional(&mut *tx)
+                .fetch_optional(&mut **tx)
                 .await?
                 .ok_or_else(|| Error::field("user", "no such person"))?,
         ),
@@ -129,12 +124,12 @@ pub async fn assign(k: &Kernel, ctx: &Ctx, id: Uuid, user: Option<Uuid>) -> Resu
     let mut v = Doc::new();
     v.insert("assignee".into(), json!(user));
     v.insert("assignee_email".into(), json!(email));
-    k.set_values_tx(&sys(ctx), &mut tx, "EdgeAlarm", id, v).await?;
-    note(&mut tx, ctx.tenant, id, &ctx.email, if user.is_some() { "Assigned" } else { "Unassigned" }, email.as_deref()).await?;
+    k.set_values_tx(&sys(ctx), tx, "EdgeAlarm", id, v).await?;
+    note(tx, ctx.tenant, id, &ctx.email, if user.is_some() { "Assigned" } else { "Unassigned" }, email.as_deref()).await?;
     if let Some(user) = user.filter(|u| *u != ctx.user) {
-        let alarm = load(&mut tx, ctx.tenant, id).await?;
+        let alarm = load(tx, ctx.tenant, id).await?;
         ferrum_kernel::notify::send_kind(
-            &mut tx,
+            tx,
             ctx.tenant,
             user,
             "edge.alarm",
@@ -146,37 +141,71 @@ pub async fn assign(k: &Kernel, ctx: &Ctx, id: Uuid, user: Option<Uuid>) -> Resu
         )
         .await?;
     }
-    tx.commit().await?;
     Ok(json!({"assignee": user}))
 }
 
 /// Puts off telling anyone about an alarm for a while, while it is known about. It stays raised and
 /// on every screen: shelving silences, it does not hide.
-pub async fn shelve(k: &Kernel, ctx: &Ctx, id: Uuid, minutes: i64) -> Result<Value> {
+pub async fn shelve(k: &Kernel, ctx: &Ctx, tx: &mut Tx, id: Uuid, minutes: i64) -> Result<Value> {
     if !(0..=7 * 24 * 60).contains(&minutes) {
         return Err(Error::field("minutes", "at most a week"));
     }
     let until = (minutes > 0).then(|| Utc::now() + Duration::minutes(minutes));
-    let mut tx = k.db.tenant_tx(ctx.tenant).await?;
-    if locked_status(&mut tx, ctx.tenant, id).await? == "Cleared" {
+    if locked_status(tx, ctx.tenant, id).await? == "Cleared" {
         return Err(Error::invalid("this alarm has cleared"));
     }
     let mut v = Doc::new();
     v.insert("shelved_until".into(), json!(until.map(|u| u.to_rfc3339())));
-    k.set_values_tx(&sys(ctx), &mut tx, "EdgeAlarm", id, v).await?;
-    note(&mut tx, ctx.tenant, id, &ctx.email, if until.is_some() { "Shelved" } else { "Unshelved" }, until.map(|u| u.to_rfc3339()).as_deref()).await?;
-    tx.commit().await?;
+    k.set_values_tx(&sys(ctx), tx, "EdgeAlarm", id, v).await?;
+    note(tx, ctx.tenant, id, &ctx.email, if until.is_some() { "Shelved" } else { "Unshelved" }, until.map(|u| u.to_rfc3339()).as_deref()).await?;
     Ok(json!({"shelved_until": until}))
 }
 
-pub async fn comment(k: &Kernel, ctx: &Ctx, id: Uuid, text: Option<&str>) -> Result<Value> {
+pub async fn comment(ctx: &Ctx, tx: &mut Tx, id: Uuid, text: Option<&str>) -> Result<Value> {
     let text =
         text.map(str::trim).filter(|t| !t.is_empty() && t.len() <= 4000).ok_or_else(|| Error::field("text", "say something, in at most 4,000 characters"))?;
-    let mut tx = k.db.tenant_tx(ctx.tenant).await?;
-    locked_status(&mut tx, ctx.tenant, id).await?;
-    note(&mut tx, ctx.tenant, id, &ctx.email, "Note", Some(text)).await?;
-    tx.commit().await?;
+    locked_status(tx, ctx.tenant, id).await?;
+    note(tx, ctx.tenant, id, &ctx.email, "Note", Some(text)).await?;
     Ok(json!({"noted": true}))
+}
+
+/// The same as operations through the gate, for a person at a screen (the routes call these), an agent or a
+/// program. A device of a site closed to the caller, or an alarm about one, is not there for them.
+pub struct AlarmHook;
+
+#[async_trait::async_trait]
+impl ferrum_kernel::DocHook for AlarmHook {
+    fn name(&self) -> &'static str {
+        "edge.alarm"
+    }
+
+    async fn action(&self, hc: &mut ferrum_kernel::HookCtx<'_>, name: &str, doc: &Doc, params: &Value) -> Result<Option<Value>> {
+        if !["acknowledge", "clear", "assign", "shelve", "comment"].contains(&name) {
+            return Ok(None);
+        }
+        let id = ferrum_domain::util::id(doc, "id").ok_or_else(|| Error::internal("no id"))?;
+        if let Some(device) = ferrum_domain::util::id(doc, "device") {
+            ferrum_ops::site::device_site(hc.kernel, hc.ctx, device).await?;
+        }
+        let (k, ctx, tx) = (hc.kernel, hc.ctx, &mut *hc.tx);
+        let text = |key: &str| params.get(key).and_then(Value::as_str);
+        Ok(Some(match name {
+            "acknowledge" => acknowledge(k, ctx, tx, id, text("note")).await?,
+            "clear" => clear(k, ctx, tx, id, text("note")).await?,
+            "assign" => {
+                let user = match text("user").map(str::trim).filter(|u| !u.is_empty()) {
+                    Some(u) => Some(u.parse::<Uuid>().map_err(|_| Error::field("user", "the id of a person"))?),
+                    None => None,
+                };
+                assign(k, ctx, tx, id, user).await?
+            }
+            "shelve" => {
+                let minutes = params.get("minutes").and_then(|m| m.as_i64().or_else(|| m.as_str().and_then(|t| t.parse().ok())));
+                shelve(k, ctx, tx, id, minutes.ok_or_else(|| Error::field("minutes", "say for how long"))?).await?
+            }
+            _ => comment(ctx, tx, id, text("text")).await?,
+        }))
+    }
 }
 
 /// An alarm with everything said and done about it, and who was told.

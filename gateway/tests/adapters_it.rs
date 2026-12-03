@@ -737,6 +737,43 @@ commands:
     assert!(health[0].reconnects >= 1, "{health:?}");
 }
 
+/// The receipt-printer template as shipped: a till's bytes, sent as hex in the payload, reach the printer
+/// as those bytes, 64 KB of them (a long receipt with a picture), and nothing else.
+#[tokio::test]
+async fn print_command_sends_payload_bytes() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let got = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let sink = got.clone();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let sink = sink.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 8192];
+                while let Ok(n) = socket.read(&mut buf).await {
+                    if n == 0 {
+                        return;
+                    }
+                    sink.lock().unwrap().extend_from_slice(&buf[..n]);
+                }
+            });
+        }
+    });
+    let d = defined(include_str!("../../templates/receipt-printer.yaml"), "PRINTER-1", Some(format!("tcp://{address}")));
+    let receipt: Vec<u8> = (0..64 * 1024).map(|i| (i % 251) as u8).collect();
+    let c = command("receipt.print", json!({"hex": hex::encode(&receipt)}));
+    // Nothing reads from a printer, so nothing says when its connection is up: a dispatch before then is not sent,
+    // which makes trying again safe.
+    until("the printer to take it", async || matches!(d.dispatch(&c, &device("PRINTER-1"), LEFT).await, Ok(Dispatched::Accepted { .. }))).await;
+    until("the receipt", async || got.lock().unwrap().len() >= receipt.len()).await;
+    assert!(*got.lock().unwrap() == receipt, "the bytes the till made, and only those");
+    assert!(matches!(d.observe(&c, "PRINTER-1", None).await.unwrap(), Observation::Completed(e) if e["proved"].as_str().unwrap().contains("nothing beyond")));
+
+    let empty = command("receipt.print", json!({}));
+    assert!(matches!(d.dispatch(&empty, &device("PRINTER-1"), LEFT).await, Ok(Dispatched::Rejected(_))), "no hex, nothing printed");
+    assert_eq!(got.lock().unwrap().len(), receipt.len());
+}
+
 #[tokio::test]
 async fn a_datagram_each_way() {
     let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();

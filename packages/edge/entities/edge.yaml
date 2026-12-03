@@ -6,6 +6,7 @@
   title_field: definition_name
   search_fields: [definition_name]
   description: How a kind of device is reached, read and commanded, as data. Gateways run the published version, so a draft cannot break anything.
+  agent: {money: false, decides: [status], sends: false}
   fields:
     - {name: definition_name, type: data, required: true, unique: true, in_list: true, max_length: 100}
     - {name: status, type: select, options: [Draft, Published], default: Draft, read_only: true, no_copy: true, in_list: true, in_filter: true}
@@ -16,7 +17,16 @@
     - {name: provision_key, type: data, read_only: true, no_copy: true, label: Key for Adding Devices}
     - {name: provision_hash, type: data, read_only: true, no_copy: true, hidden: true}
   actions:
-    - {name: publish, label: Publish, permission: write}
+    - {name: publish, label: Publish, permission: write,
+       contract: {agent: {money: false, destructive: false, decides: true}, effect: transactional_action, completion: "The body is checked and becomes the published revision, one higher, that gateways are sent at their next config pull; an audit entry says who, committed with this receipt",
+                  returns: {type: object, properties: {revision: {type: integer}}}}}
+    - {name: allow_joining, label: Let Devices Add Themselves, permission: write,
+       contract: {agent: {money: false, destructive: false, decides: true}, effect: transactional_action, completion: "A new key and secret are made with which devices of this definition add themselves; only the secret's hash is kept and any pair before stops working, committed with this receipt. The secret is in this answer only",
+                  answer_once: {fields: [secret], then: "Run it again for a new pair: the one before stops working"},
+                  returns: {type: object, properties: {key: {type: string}, secret: {type: string}}}}}
+    - {name: stop_joining, label: Stop Devices Adding Themselves, permission: write,
+       contract: {agent: {money: false, destructive: true, decides: false}, effect: transactional_action, completion: "No device can add itself with this definition's key any more, committed with this receipt",
+                  returns: {type: object, properties: {key: {type: "null"}, secret: {type: "null"}}}}}
   list: {columns: [definition_name, status, revision], sort: definition_name asc}
 
 - name: EdgeRule
@@ -26,6 +36,7 @@
   module: edge
   title_field: rule_name
   description: Watches a number at the edge, so that it works with the link down. A rule raises an alarm. It moves nothing.
+  agent: {money: false, decides: false, sends: false}
   fields:
     - {name: rule_name, type: data, required: true, in_list: true}
     - {name: metric, type: data, required: true, in_list: true, in_filter: true, max_length: 120}
@@ -48,6 +59,7 @@
   title_field: flow_name
   search_fields: [flow_name]
   description: Logic drawn as a flow and run at the gateway, so that it works with the link down. It is simulated and reviewed by someone else before it runs, and the strongest thing it can do is ask for a command.
+  agent: {money: false, decides: [status, live, approved_by, activated_by], sends: false}
   fields:
     - {name: flow_name, type: data, required: true, unique: true, in_list: true, max_length: 100}
     - {name: status, type: select, options: [Draft, In Review, Approved], default: Draft, read_only: true, no_copy: true, in_list: true, in_filter: true}
@@ -69,17 +81,38 @@
     - {name: transition_note, type: text, read_only: true, no_copy: true, label: What It Kept}
     - {name: notes, type: text}
   actions:
-    - {name: watch, label: Watch It, permission: write}
-    - {name: submit_for_review, label: Send for Review, permission: write}
-    - {name: send_back, label: Send Back, permission: write}
-    - {name: approve, label: Approve, permission: write}
+    - {name: watch, label: Watch It, permission: write,
+       params: [{name: minutes, label: For How Many Minutes, type: int, description: "What passes through is kept for this long, at most 60; 0 stops watching. 10 when empty"}],
+       contract: {agent: {money: false, destructive: false, decides: false}, effect: transactional_action, completion: "The flow keeps traces of what passes through until the time chosen, or stops keeping them; nothing that runs changes, committed with this receipt",
+                  returns: {type: object, properties: {done: {type: string}}}}}
+    - {name: submit_for_review, label: Send for Review, permission: write,
+       contract: {agent: {money: false, destructive: false, decides: false}, effect: transactional_action, completion: "A draft whose simulated version is the one saved is In Review, with the sender noted; refused when it was not simulated as it is, committed with this receipt",
+                  returns: {type: object, properties: {done: {type: string}}}}}
+    - {name: send_back, label: Send Back, permission: write,
+       params: [{name: note, label: Why, type: text, description: "What the author should change"}],
+       contract: {agent: {money: false, destructive: false, decides: true}, effect: transactional_action, completion: "A flow In Review is a Draft again with the reviewer's note; only an Edge Reviewer may, committed with this receipt",
+                  returns: {type: object, properties: {done: {type: string}}}}}
+    - {name: approve, label: Approve, permission: write,
+       contract: {agent: {money: false, destructive: false, decides: true}, effect: transactional_action, completion: "A flow In Review is Approved by an Edge Reviewer who did not send it, with who and when noted, committed with this receipt",
+                  returns: {type: object, properties: {done: {type: string}}}}}
     - name: activate
       label: Run It
       permission: write
       params:
         - {name: transition, label: What It Remembers, type: select, options: [Start Empty, Drain First, Keep Unchanged], description: "Start Empty: the new revision remembers nothing. Drain First: what is open in the running one (windows, episodes) says what it has, then the new one starts empty. Keep Unchanged: steps whose settings did not change keep what they remembered, the rest start empty."}
-    - {name: stop, label: Stop It, permission: write}
-    - {name: revise, label: Change It, permission: write}
+      contract: {agent: {money: false, destructive: false, decides: true}, effect: transactional_action, completion: "The approved version, exactly as simulated, is kept as a new revision and is live: gateways run it from their next config pull, with what it remembers as chosen; refused when a flow it uses changed since, committed with this receipt",
+                  returns: {type: object, properties: {done: {type: string}}}}
+    - {name: stop, label: Stop It, permission: write,
+       contract: {agent: {money: false, destructive: false, decides: false}, effect: transactional_action, completion: "The flow is no longer live: gateways stop it at their next config pull, committed with this receipt",
+                  returns: {type: object, properties: {done: {type: string}}}}}
+    - {name: simulate, label: Simulate, permission: write,
+       params: [{name: script, label: Script, type: text, description: "What happens, as JSON: a list of moments, each {at: seconds from the start, seen?: when the device saw it, then what came in}"},
+                {name: until, label: Until, type: int, description: "Seconds of simulated time to run to; the script's end when empty"}],
+       contract: {agent: {money: false, destructive: false, decides: false}, effect: transactional_action, completion: "The saved flow is run against the script by the code a gateway runs; when something happened, its digest is noted as simulated, which is what lets this version go for review. Nothing runs anywhere. Takes Edge Engineer. Committed with this receipt",
+                  returns: {type: object, properties: {ok: {type: boolean}, digest: {type: string}, error: {type: string}, moments: {type: array, items: {type: object}}}}}}
+    - {name: revise, label: Change It, permission: write,
+       contract: {agent: {money: false, destructive: false, decides: false}, effect: transactional_action, completion: "A flow In Review or Approved is a Draft again and its approval is gone; a live revision keeps running until a new one is run, committed with this receipt",
+                  returns: {type: object, properties: {done: {type: string}}}}}
   list: {columns: [flow_name, status, live, revision, site], sort: flow_name asc}
 
 - name: EdgeAlarm
@@ -89,6 +122,7 @@
   module: edge
   title_field: summary
   description: A rule or flow that fired, from when it was raised at the edge until someone has dealt with it.
+  agent: {money: false, decides: [acknowledged_by, cleared_by, shelved_until], sends: false}
   fields:
     - {name: summary, type: data, read_only: true, in_list: true}
     - {name: rule, type: link, to: EdgeRule, read_only: true, in_filter: true}
@@ -109,6 +143,27 @@
     - {name: acknowledged_by, type: data, read_only: true}
     - {name: acknowledged_at, type: datetime, read_only: true}
     - {name: note, type: text, read_only: true}
+  actions:
+    - {name: acknowledge, label: Acknowledge, permission: write, condition: "doc.status == 'Active'",
+       params: [{name: note, label: Note, type: text, description: "What you found or are doing, on its timeline"}],
+       contract: {agent: {money: false, destructive: false, decides: true}, effect: transactional_action, completion: "An Active alarm is Acknowledged by the caller, its pending notices stand down and those who follow it are told, committed with this receipt",
+                  returns: {type: object, properties: {status: {type: string}}}}}
+    - {name: clear, label: Close It, permission: write, condition: "doc.status != 'Cleared'",
+       params: [{name: note, label: Why, type: text, required: true, description: "Why it can be closed with nothing reporting that it went"}],
+       contract: {agent: {money: false, destructive: false, decides: true}, effect: transactional_action, completion: "The alarm is Cleared by hand with who and why on its timeline, its notices stand down and those who follow it are told, committed with this receipt",
+                  returns: {type: object, properties: {status: {type: string}}}}}
+    - {name: assign, label: Assign, permission: write,
+       params: [{name: user, label: To, type: data, description: "The id of a person in this workspace; empty to take it off everyone"}],
+       contract: {agent: {money: false, destructive: false, decides: false}, effect: transactional_action, completion: "The alarm is assigned to that person, or to nobody, on its timeline; the person is told in the app, committed with this receipt",
+                  returns: {type: object, properties: {assignee: {type: [string, "null"]}}}}}
+    - {name: shelve, label: Shelve, permission: write, condition: "doc.status != 'Cleared'",
+       params: [{name: minutes, label: For How Many Minutes, type: int, required: true, description: "Nobody is told for this long, at most a week (10080); 0 ends it. It stays raised and on every screen"}],
+       contract: {agent: {money: false, destructive: false, decides: true}, effect: transactional_action, completion: "Notices about the alarm wait until the time given, or no longer wait, on its timeline, committed with this receipt",
+                  returns: {type: object, properties: {shelved_until: {type: [string, "null"]}}}}}
+    - {name: comment, label: Add a Note, permission: write,
+       params: [{name: text, label: Note, type: text, required: true, description: "At most 4,000 characters"}],
+       contract: {agent: {money: false, destructive: false, decides: false}, effect: transactional_action, completion: "The words are on the alarm's timeline with who wrote them, committed with this receipt",
+                  returns: {type: object, properties: {noted: {type: boolean}}}}}
   list: {columns: [summary, device, severity, status, raised_at], sort: raised_at desc}
 
 - name: EdgeCondition
@@ -118,6 +173,7 @@
   module: edge
   title_field: condition_title
   description: A sustained condition a business-critical flow saw at a site, from when it held until it cleared, with what was seen meanwhile. One for each episode, however often its gateway said so; what the workspace does about it is a process of its own.
+  agent: {money: false, decides: false, sends: false}
   fields:
     - {name: condition_title, type: data, read_only: true, in_list: true, label: Condition}
     - {name: episode, type: data, read_only: true, unique: true, description: "The episode's identity, the same however often its gateway says it"}
@@ -142,6 +198,7 @@
   module: edge
   title_field: export_name
   description: Where else a site's measurements go. A site keeps them until they are delivered, within a budget.
+  agent: {money: false, decides: false, sends: false, external: [create, update]}
   fields:
     - {name: export_name, type: data, required: true, in_list: true}
     - {name: site, type: link, to: Site, in_list: true, description: "Every site, if empty"}
@@ -159,6 +216,7 @@
   module: edge
   title_field: release_version
   description: A build of the site runtime, signed where it was built, and how far it has gone. Robot, PLC and safety firmware stay with their makers' procedures.
+  agent: {money: false, decides: true, sends: false}
   fields:
     - {name: release_version, type: data, required: true, unique: true, in_list: true, label: Version}
     - {name: url, type: data, required: true, label: Address}
@@ -179,6 +237,7 @@
   title_field: dashboard_name
   search_fields: [dashboard_name]
   description: Widgets over live values, laid out on a grid. It can be shared by a link that shows what it shows and changes nothing.
+  agent: {money: false, decides: false, sends: false}
   fields:
     - {name: dashboard_name, type: data, required: true, unique: true, in_list: true, max_length: 120}
     - {name: description, type: text, in_list: true}
@@ -186,6 +245,14 @@
     - {name: shared_hash, type: data, read_only: true, no_copy: true, hidden: true}
     - {name: shared_at, type: datetime, read_only: true, no_copy: true, in_list: true, label: Shared Since}
     - {name: customer, type: link, to: EdgeCustomer, in_list: true, in_filter: true, description: "Whose people see this one in the workspace's portal"}
+  actions:
+    - {name: share, label: Share by Link, permission: write,
+       contract: {agent: {money: false, destructive: false, decides: true}, effect: transactional_action, completion: "A new link for anyone is made and only its hash kept; the link before it stops working, committed with this receipt. The token is in this answer only",
+                  answer_once: {fields: [token], then: "Share it again for a new link: the one before stops working"},
+                  returns: {type: object, properties: {token: {type: string}}}}}
+    - {name: unshare, label: Stop Sharing, permission: write,
+       contract: {agent: {money: false, destructive: true, decides: false}, effect: transactional_action, completion: "The dashboard has no link: the last one stops working, committed with this receipt",
+                  returns: {type: object, properties: {shared: {type: boolean}}}}}
   list: {columns: [dashboard_name, description, customer, shared_at], sort: dashboard_name asc}
 
 - name: EdgeNotifyStep
@@ -205,6 +272,7 @@
   title_field: rule_name
   search_fields: [rule_name]
   description: Who is told about what, and how, in steps that wait. Dealing with an alarm stops the steps still to come.
+  agent: {money: false, decides: false, sends: false, external: [create, update]}
   fields:
     - {name: rule_name, type: data, required: true, unique: true, in_list: true}
     - {name: enabled, type: check, default: true, in_list: true, in_filter: true}
@@ -226,6 +294,7 @@
   title_field: asset_name
   search_fields: [asset_name]
   description: A thing that matters here and is not a device, a building or a cold room, holding the devices that report on it and the other assets inside it.
+  agent: {money: false, decides: false, sends: false}
   fields:
     - {name: asset_name, type: data, required: true, unique: true, in_list: true, max_length: 140}
     - {name: asset_type, type: data, in_list: true, in_filter: true, label: Kind, description: "Building, floor, room, line: whatever a place calls them"}
@@ -242,6 +311,7 @@
   title_field: firmware_name
   search_fields: [firmware_name, firmware_version]
   description: New firmware for a kind of device. Only what its definition allows, and never for a robot, a controller or anything a safety function runs on.
+  agent: {money: false, decides: true, sends: false}
   fields:
     - {name: firmware_name, type: data, required: true, in_list: true, label: Title, max_length: 140}
     - {name: firmware_version, type: data, required: true, in_list: true, label: Version, max_length: 60}
@@ -260,6 +330,7 @@
   title_field: rollout_name
   search_fields: [rollout_name]
   description: Taking new firmware to devices a few at a time, through the ledger, stopping by itself if they start to fail.
+  agent: {money: false, decides: true, sends: false}
   fields:
     - {name: rollout_name, type: data, required: true, unique: true, in_list: true, max_length: 140}
     - {name: firmware, type: link, to: EdgeFirmware, required: true, in_list: true}
@@ -272,8 +343,12 @@
     - {name: started_by, type: data, read_only: true, no_copy: true}
     - {name: note, type: text, read_only: true, no_copy: true, label: Why It Stopped}
   actions:
-    - {name: start, label: Start It, permission: write}
-    - {name: pause, label: Pause It, permission: write}
+    - {name: start, label: Start It, permission: write,
+       contract: {agent: {money: false, destructive: false, decides: true}, effect: transactional_action, completion: "A draft or paused rollout is Running: its devices are offered the firmware in its stages from the next upkeep, committed with this receipt",
+                  returns: {type: object, properties: {done: {type: string}}}}}
+    - {name: pause, label: Pause It, permission: write,
+       contract: {agent: {money: false, destructive: false, decides: false}, effect: transactional_action, completion: "A running rollout is Paused: no device is offered the firmware while it stays paused, committed with this receipt",
+                  returns: {type: object, properties: {done: {type: string}}}}}
   list: {columns: [rollout_name, firmware, status, site], sort: rollout_name asc}
 
 - name: EdgeSchedule
@@ -284,13 +359,15 @@
   title_field: schedule_name
   search_fields: [schedule_name]
   description: Asking devices for something by the clock. It goes through the ledger as automation, so it runs under an envelope someone approved, or waits for a person.
+  agent: {money: false, decides: true, sends: false}
   fields:
     - {name: schedule_name, type: data, required: true, unique: true, in_list: true, max_length: 140}
     - {name: enabled, type: check, default: true, in_list: true, in_filter: true}
     - {name: every_minutes, type: int, min: "1", label: Every (Minutes), in_list: true, description: "This often, or at a time of day below"}
     - {name: at_time, type: data, label: At, in_list: true, description: "A time of day, written 08:30"}
     - {name: days, type: data, description: "1 is Monday: 1,2,3,4,5. Every day, if empty"}
-    - {name: offset_minutes, type: int, default: 0, label: Minutes From UTC, description: "The site's time zone: 330 for India"}
+    - {name: time_zone, type: data, label: Time Zone, max_length: 64, description: "The site's time zone by name, as Europe/Berlin: it follows summer time. When empty, Minutes From UTC"}
+    - {name: offset_minutes, type: int, default: 0, label: Minutes From UTC, description: "A fixed offset, used only when no time zone is named: 330 is five and a half hours ahead"}
     - {name: site, type: link, to: Site, in_filter: true}
     - {name: definition, type: link, to: DeviceDefinition, in_filter: true}
     - {name: tag, type: data}
@@ -314,6 +391,7 @@
   title_field: customer_name
   search_fields: [customer_name]
   description: Someone who owns devices here. The people named sign in to the workspace's portal and see those devices, their alarms and the dashboards given to them, and nothing else of the workspace.
+  agent: {money: false, decides: false, sends: false}
   fields:
     - {name: customer_name, type: data, required: true, unique: true, in_list: true, max_length: 140}
     - {name: people, type: table, of: EdgeCustomerPerson, description: "By the address they sign in with. Add them to the workspace as portal people"}
@@ -327,6 +405,7 @@
   title_field: relation
   search_fields: [relation]
   description: Any way two devices belong together beyond what is inside what, which assets say. This pump feeds that tank, this meter measures that line. It can be used to find devices, and it moves nothing.
+  agent: {money: false, decides: false, sends: false}
   fields:
     - {name: from_device, type: link, to: Device, required: true, in_list: true, in_filter: true, label: From}
     - {name: relation, type: data, required: true, in_list: true, in_filter: true, max_length: 60, description: "Feeds, measures, backs up"}
@@ -346,7 +425,8 @@
   module: edge
   title_field: schedule_name
   search_fields: [schedule_name]
-  description: A report that goes out by itself. It runs at a time of day, and each person named gets it by email, attached if the mailer can do that.
+  description: A report that goes out by itself. It runs at a time of day, and each member named gets it by email, attached if the mailer can do that, as they may read it. An address that is nobody here, or someone who may not read every device, gets nothing.
+  agent: {money: false, decides: false, sends: false, external: [create, update]}
   fields:
     - {name: schedule_name, type: data, required: true, unique: true, in_list: true, max_length: 140}
     - {name: enabled, type: check, default: true, in_list: true, in_filter: true}
@@ -355,7 +435,8 @@
     - {name: days_back, type: int, min: "1", max: "366", default: 7, label: Days Back, description: "How far back it looks when it runs"}
     - {name: at_time, type: data, required: true, default: "07:00", label: At, in_list: true, description: "A time of day, written 08:30"}
     - {name: days, type: data, description: "1 is Monday: 1,2,3,4,5. Every day, if empty"}
-    - {name: offset_minutes, type: int, default: 0, label: Minutes From UTC, description: "The site's time zone: 330 for India"}
+    - {name: time_zone, type: data, label: Time Zone, max_length: 64, description: "The site's time zone by name, as Europe/Berlin: it follows summer time. When empty, Minutes From UTC"}
+    - {name: offset_minutes, type: int, default: 0, label: Minutes From UTC, description: "A fixed offset, used only when no time zone is named: 330 is five and a half hours ahead"}
     - {name: site, type: link, to: Site, in_filter: true}
     - {name: device, type: link, to: Device, in_filter: true, description: "Readings by the hour are of one device"}
     - {name: metric, type: data}

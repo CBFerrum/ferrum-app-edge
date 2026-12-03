@@ -169,11 +169,13 @@ async fn reporting() {
     assert!(refused(with("days", json!("8"))).await, "a day of the week");
     assert!(refused(with("recipients", json!([]))).await, "nobody to send it to");
     assert!(refused(with("report", json!("edge_readings"))).await, "readings are of one device");
+    assert!(refused(with("time_zone", json!("Mars/Olympus"))).await, "a time zone by its name");
 
     let at = this_minute();
     t.insert(
         "EdgeReportSchedule",
-        json!({"schedule_name": "Weekly", "report": "edge_availability", "at_time": at, "site": site, "recipients": [{"email": "ops@x.test"}, {"email": "boss@x.test"}]}),
+        json!({"schedule_name": "Weekly", "report": "edge_availability", "at_time": at, "site": site, "recipients": [
+            {"email": "ops@x.test"}, {"email": "boss@x.test"}, {"email": "someone@else.test"}, {"email": "norole@x.test"}]}),
     )
     .await;
     t.insert(
@@ -187,6 +189,12 @@ async fn reporting() {
     )
     .await;
 
+    // A report reads as the person it goes to: a member who may read every device gets it; an address that
+    // is nobody here, or a member without the role, gets nothing, and the schedule says so.
+    for who in ["ops@x.test", "boss@x.test", "pdf@x.test"] {
+        t.person(who, &["Edge Viewer"]).await;
+    }
+    t.person("norole@x.test", &[]).await;
     let ctx = t.system();
     reports::deliver(&t.k, &ctx).await.unwrap();
     let sent = mails(&t).await;
@@ -207,6 +215,7 @@ async fn reporting() {
     assert_eq!(notes.len(), 2, "{notes:?}");
     assert!(notes[0].1.as_deref().unwrap().starts_with("It did not go out"), "no renderer here, and it says so on the schedule: {notes:?}");
     assert!(notes[1].1.as_deref().unwrap().starts_with("Sent to 2"), "{notes:?}");
+    assert!(notes[1].1.as_deref().unwrap().contains("2 named may not read it"), "{notes:?}");
 
     // Every minute comes round, and a day's report goes out once.
     reports::deliver(&t.k, &ctx).await.unwrap();
@@ -229,5 +238,5 @@ async fn reporting() {
     .await
     .unwrap();
     tx.commit().await.unwrap();
-    assert_eq!(left, ["ops@x.test"]);
+    assert_eq!(left, ["norole@x.test", "ops@x.test", "someone@else.test"], "only the boss's row goes");
 }

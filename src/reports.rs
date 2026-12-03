@@ -187,6 +187,7 @@ struct Scheduled {
     at_time: Option<String>,
     days: Option<String>,
     offset_minutes: Option<i64>,
+    time_zone: Option<String>,
     site: Option<Uuid>,
     device: Option<Uuid>,
     metric: Option<String>,
@@ -201,7 +202,7 @@ pub async fn deliver(k: &Kernel, ctx: &Ctx) -> Result<()> {
     let now = Utc::now();
     let mut tx = k.db.tenant_tx(ctx.tenant).await?;
     let schedules: Vec<Scheduled> = sqlx::query_as(
-        "select id, schedule_name, report, format, days_back, at_time, days, offset_minutes, site, device, metric, last_run \
+        "select id, schedule_name, report, format, days_back, at_time, days, offset_minutes, time_zone, site, device, metric, last_run \
          from e_edge_report_schedule where tenant_id = $1 and enabled",
     )
     .bind(ctx.tenant)
@@ -209,7 +210,8 @@ pub async fn deliver(k: &Kernel, ctx: &Ctx) -> Result<()> {
     .await?;
     tx.commit().await?;
     for s in schedules {
-        if !due(None, s.at_time.as_deref(), s.days.as_deref().unwrap_or_default(), s.offset_minutes.unwrap_or(0), s.last_run, now) {
+        let offset = offset_at(s.time_zone.as_deref(), s.offset_minutes.unwrap_or(0), now);
+        if !due(None, s.at_time.as_deref(), s.days.as_deref().unwrap_or_default(), offset, s.last_run, now) {
             continue;
         }
         if let Err(e) = send(k, ctx, &s, now).await {
@@ -220,6 +222,23 @@ pub async fn deliver(k: &Kernel, ctx: &Ctx) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Minutes ahead of UTC at `now`: by the named zone, which follows summer time, or else the fixed offset.
+pub(crate) fn offset_at(zone: Option<&str>, fixed: i64, now: DateTime<Utc>) -> i64 {
+    use chrono::Offset;
+    match zone.filter(|z| !z.trim().is_empty()).and_then(|z| z.trim().parse::<chrono_tz::Tz>().ok()) {
+        Some(tz) => i64::from(now.with_timezone(&tz).offset().fix().local_minus_utc() / 60),
+        None => fixed,
+    }
+}
+
+/// Whether `ctx` may have a report that sums up every record of `entity`: the platform's rule for running one
+/// (all of them, or a company's), so a mailed report shows no one more than their own screen would.
+fn may_receive(ctx: &Ctx, entity: &str) -> bool {
+    let Some(ent) = ctx.schema.entity(entity) else { return false };
+    ferrum_kernel::row_scope(ctx, ent, ferrum_kernel::Action::Read)
+        .is_ok_and(|scope| scope.grants.is_empty() && scope.conds.iter().all(|c| c.field.as_deref() == Some("company")))
 }
 
 async fn noted(tx: &mut ferrum_kernel::Tx, ctx: &Ctx, id: Uuid, now: DateTime<Utc>, result: &str) -> Result<()> {
@@ -235,14 +254,30 @@ async fn noted(tx: &mut ferrum_kernel::Tx, ctx: &Ctx, id: Uuid, now: DateTime<Ut
 
 async fn send(k: &Kernel, ctx: &Ctx, s: &Scheduled, now: DateTime<Utc>) -> Result<()> {
     let mut tx = k.db.tenant_tx(ctx.tenant).await?;
-    let to: Vec<String> = sqlx::query_scalar("select email from e_edge_report_schedule__recipients where tenant_id = $1 and parent_id = $2 order by idx")
+    let named: Vec<String> = sqlx::query_scalar("select email from e_edge_report_schedule__recipients where tenant_id = $1 and parent_id = $2 order by idx")
         .bind(ctx.tenant)
         .bind(s.id)
         .fetch_all(&mut *tx)
         .await?;
     tx.commit().await?;
-    if to.is_empty() {
+    if named.is_empty() {
         return Err(Error::invalid("it names nobody to send it to"));
+    }
+    let entity = EdgeReports.catalog().into_iter().find(|e| e["name"] == json!(s.report)).and_then(|e| e["entity"].as_str().map(str::to_string));
+    let entity = entity.ok_or_else(|| Error::NotFound(format!("report {}", s.report)))?;
+    // Each address is a member of this workspace who may read what the report sums up, and it is run as them: an
+    // address that is nobody here, someone who left, or someone without the right gets nothing.
+    let mut readers = Vec::new();
+    for email in &named {
+        let Ok(user) = k.member_by_email(ctx, email).await else { continue };
+        let reader = k.load_ctx(ctx.tenant, user, None, "edge.report".into()).await?;
+        if may_receive(&reader, &entity) {
+            readers.push((email.clone(), reader));
+        }
+    }
+    let skipped = named.len() - readers.len();
+    if readers.is_empty() {
+        return Err(Error::invalid(format!("none of the {skipped} named may read it")));
     }
     let mut params = HashMap::from([
         ("from_date".to_string(), (now - Duration::days(s.days_back.unwrap_or(7))).date_naive().to_string()),
@@ -251,32 +286,43 @@ async fn send(k: &Kernel, ctx: &Ctx, s: &Scheduled, now: DateTime<Utc>) -> Resul
     params.extend(s.site.map(|v| ("site".to_string(), v.to_string())));
     params.extend(s.device.map(|v| ("device".to_string(), v.to_string())));
     params.extend(s.metric.clone().map(|v| ("metric".to_string(), v)));
-    let report = EdgeReports.run(k, ctx, &s.report, &params).await?;
     let stem = format!("{} {}", s.schedule_name, now.date_naive());
-    let (name, kind, data) = if s.format.as_deref() == Some("PDF") {
-        let page = format!("<!doctype html><meta charset=\"utf-8\">{}", html(&stem, &report, MAX_ROWS as usize));
-        (format!("{stem}.pdf"), "application/pdf", k.html_to_pdf(&page).await?)
-    } else {
-        (format!("{stem}.csv"), "text/csv", csv(&report).into_bytes())
-    };
-    // ponytail: each run's file stays on the schedule as the record of what went out, and counts
-    // against the workspace's storage. Delete old ones from there if that ever matters.
-    let kept = k.store_file(ctx, Some(("EdgeReportSchedule", s.id)), &name, kind, &data).await;
     let can_attach = k.mailer.as_ref().is_some_and(|m| m.can_attach());
-    let files: Vec<Uuid> = match &kept {
-        Ok(file) if can_attach => file["id"].as_str().and_then(|i| i.parse().ok()).into_iter().collect(),
-        Ok(_) => vec![],
-        Err(e) => {
-            tracing::warn!(tenant = %ctx.tenant, "a report's file was not kept, so it goes in the mail alone: {e}");
-            vec![]
-        }
-    };
-    let body = html(&s.schedule_name, &report, IN_THE_MAIL);
-    let mut tx = k.db.tenant_tx(ctx.tenant).await?;
-    for person in &to {
-        k.queue_mail_with(&mut tx, ctx.tenant, person, &stem, &body, &files).await?;
+    // ponytail: one run, and one kept file, per person, since each reads as themselves; a list of hundreds would
+    // want people grouped by the sites open to them.
+    let mut mails = Vec::new();
+    let mut rows = 0;
+    for (email, reader) in &readers {
+        let report = EdgeReports.run(k, reader, &s.report, &params).await?;
+        rows = rows.max(report["rows"].as_array().map_or(0, Vec::len));
+        let (name, kind, data) = if s.format.as_deref() == Some("PDF") {
+            let page = format!("<!doctype html><meta charset=\"utf-8\">{}", html(&stem, &report, MAX_ROWS as usize));
+            (format!("{stem}.pdf"), "application/pdf", k.html_to_pdf(&page).await?)
+        } else {
+            (format!("{stem}.csv"), "text/csv", csv(&report).into_bytes())
+        };
+        // ponytail: each run's file stays on the schedule as the record of what went out, and counts
+        // against the workspace's storage. Delete old ones from there if that ever matters.
+        let kept = k.store_file(ctx, Some(("EdgeReportSchedule", s.id)), &name, kind, &data).await;
+        let files: Vec<Uuid> = match &kept {
+            Ok(file) if can_attach => file["id"].as_str().and_then(|i| i.parse().ok()).into_iter().collect(),
+            Ok(_) => vec![],
+            Err(e) => {
+                tracing::warn!(tenant = %ctx.tenant, "a report's file was not kept, so it goes in the mail alone: {e}");
+                vec![]
+            }
+        };
+        mails.push((email.clone(), html(&s.schedule_name, &report, IN_THE_MAIL), files));
     }
-    noted(&mut tx, ctx, s.id, now, &format!("Sent to {} people, {} rows", to.len(), report["rows"].as_array().map_or(0, Vec::len))).await?;
+    let mut tx = k.db.tenant_tx(ctx.tenant).await?;
+    for (person, body, files) in &mails {
+        k.queue_mail_with(&mut tx, ctx.tenant, person, &stem, body, files).await?;
+    }
+    let mut result = format!("Sent to {} people, {rows} rows", mails.len());
+    if skipped > 0 {
+        result.push_str(&format!("; {skipped} named may not read it"));
+    }
+    noted(&mut tx, ctx, s.id, now, &result).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -296,6 +342,9 @@ impl DocHook for ReportScheduleHook {
         if days_of(s(doc, "days").unwrap_or_default()).is_none() {
             return Err(Error::field("days", "days go from 1, Monday, to 7"));
         }
+        if s(doc, "time_zone").is_some_and(|z| !z.trim().is_empty() && z.trim().parse::<chrono_tz::Tz>().is_err()) {
+            return Err(Error::field("time_zone", "a time zone by its name, as Europe/Berlin"));
+        }
         if doc.get("recipients").and_then(Value::as_array).is_none_or(Vec::is_empty) {
             return Err(Error::field("recipients", "say who it goes to"));
         }
@@ -309,6 +358,19 @@ impl DocHook for ReportScheduleHook {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_time_zone_follows_summer_time() {
+        let winter = "2026-01-15T06:00:00Z".parse().unwrap();
+        let summer = "2026-07-15T05:00:00Z".parse().unwrap();
+        assert_eq!(offset_at(Some("Europe/Berlin"), 0, winter), 60);
+        assert_eq!(offset_at(Some("Europe/Berlin"), 0, summer), 120);
+        assert_eq!(offset_at(None, 330, summer), 330, "no zone: the fixed offset, as before");
+        assert_eq!(offset_at(Some(""), 330, summer), 330);
+        // 07:00 in Berlin both sides of the change.
+        assert!(crate::schedules::due(None, Some("07:00"), "", offset_at(Some("Europe/Berlin"), 0, winter), None, winter));
+        assert!(crate::schedules::due(None, Some("07:00"), "", offset_at(Some("Europe/Berlin"), 0, summer), None, summer));
+    }
 
     #[test]
     fn a_report_as_csv_cannot_run_anything() {

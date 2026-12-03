@@ -197,7 +197,7 @@ The name under `commands` is the operation a device is commissioned for. A step 
 
 | On | Step |
 |---|---|
-| Streams, datagrams, WebSocket | `send: text or data`, `hex: "01 02"` |
+| Streams, datagrams, WebSocket | `send: text or data`, `hex: "01 02"`, or bytes made elsewhere as `hex: "{payload.hex}"` (decoded when the command is sent; a receipt printer's template does this) |
 | HTTP | `get`, `post`, `put`, `patch` or `delete: /path`, with `send` as the body |
 | MQTT | `topic: t`, `send:`, `retain: true`, `format: sparkplug` |
 | Modbus | `read: holding`, `at`, `count`, `write: [{at, value}]`, `unit` |

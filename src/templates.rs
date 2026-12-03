@@ -56,6 +56,7 @@ templates![
     "mqtt-json.yaml",
     "http-poll.yaml",
     "tcp-line.yaml",
+    "receipt-printer.yaml",
     "binary-frames.yaml",
     "called-in.yaml",
     "webhook-events.yaml",
