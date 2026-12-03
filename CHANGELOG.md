@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.9.0
+
+Needs Ferrum at the platform's main of 4 December 2026 (Studio's dashboards, `studio:` in a package). No database
+migration; the package is 0.6.0 (a new record, the fleet request).
+
+- **Asking many devices is a declared operation.** `POST /fleet/command` and `POST /fleet/desired` are the operations
+  `ask_command` and `ask_setting` of the new **Edge Fleet Request**: each asking leaves a request with the selection, what
+  was asked and what each device answered. The ledger still decides device by device; one Idempotency-Key asks each
+  device once, so a try that failed halfway can be made again. A request is made only by asking and never changed.
+- **Trying a definition, trying a flow and reading a dashboard's data are declared read-only operations**
+  (`try_definition`, `try_flow`, `board_data`). The routes keep their paths and answers; no Edge route writes outside
+  the gate any more.
+- **An "IoT Edge overview" dashboard ships with the app,** shown by Studio when it is installed: alarms not cleared,
+  critical ones, devices in service, gateways not heard from, devices nobody has claimed, alarms raised by day. Each
+  figure is Edge's own operation (`figure`, `alarms_by_day`), so a site closed to a person is left out of their numbers.
+
 ## 0.8.0
 
 Needs Ferrum 0.4.0 at the platform's main of 2 December 2026 (collection operations on an app's own records). No

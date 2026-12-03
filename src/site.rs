@@ -216,6 +216,59 @@ async fn open_gateways(k: &Kernel, ctx: &Ctx) -> Result<Value> {
     )
 }
 
+/// One count of the fleet as the caller may see it, the overview's own (sites closed to them are left out): a tile of
+/// the "IoT Edge overview" dashboard.
+pub(crate) async fn figure(k: &Kernel, ctx: &Ctx, what: &str) -> Result<Value> {
+    let overview = open_gateways(k, ctx).await?;
+    let gateways = overview["gateways"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let alarms = overview["alarms"].as_object();
+    let value = match what {
+        "alarms" => alarms.map_or(0, |a| a.values().filter_map(Value::as_i64).sum()),
+        "critical_alarms" => alarms.and_then(|a| a.get("Critical")).and_then(Value::as_i64).unwrap_or(0),
+        "devices" => overview["devices"].as_i64().unwrap_or(0),
+        "gateways" => gateways.len() as i64,
+        // The Home page's own test of a heard gateway: heard in the last two minutes.
+        "gateways_silent" => gateways.iter().filter(|g| g["silent_secs"].as_i64().is_none_or(|secs| secs >= 120)).count() as i64,
+        "strangers" => overview["strangers"].as_array().map_or(0, Vec::len) as i64,
+        _ => return Err(Error::field("what", "one of: alarms, critical_alarms, devices, gateways, gateways_silent, strangers")),
+    };
+    Ok(json!({"value": value}))
+}
+
+/// How many alarms were raised each day (UTC) of the last `days` (1 to 90; 14 when none is given), on the sites open to
+/// the caller, every day of the range present, today marked partial.
+pub(crate) async fn alarms_by_day(k: &Kernel, ctx: &Ctx, days: i64) -> Result<Value> {
+    let days = if days <= 0 { 14 } else { days.min(90) };
+    let open = ferrum_ops::site::open_sites(k, ctx).await?;
+    let today = chrono::Utc::now().date_naive();
+    let first = today - chrono::Duration::days(days - 1);
+    let from = first.and_hms_opt(0, 0, 0).unwrap_or_default().and_utc();
+    let mut tx = k.db.tenant_tx(ctx.tenant).await?;
+    let rows: Vec<(chrono::NaiveDate, i64)> = sqlx::query_as(
+        "select date_trunc('day', a.raised_at at time zone 'UTC')::date, count(*) from e_edge_alarm a \
+         left join e_device d on d.tenant_id = a.tenant_id and d.id = a.device \
+         where a.tenant_id = $1 and a.raised_at >= $3 and ($2::uuid[] is null or d.site is null or d.site = any($2)) group by 1 order by 1",
+    )
+    .bind(ctx.tenant)
+    .bind(open.as_deref())
+    .bind(from)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let points: Vec<Value> = (0..days)
+        .map(|n| {
+            let day = first + chrono::Duration::days(n);
+            let value = rows.iter().find(|(d, _)| *d == day).map_or(0, |(_, count)| *count);
+            let mut point = json!({"start": format!("{day}T00:00:00Z"), "value": value});
+            if day == today {
+                point["partial"] = json!(true);
+            }
+            point
+        })
+        .collect();
+    Ok(json!({"points": points}))
+}
+
 /// Reads a sample by a definition, with no device attached. What the screen shows a person writing
 /// one, and the same code a gateway will run.
 pub(crate) fn try_definition(req: &Value) -> Value {

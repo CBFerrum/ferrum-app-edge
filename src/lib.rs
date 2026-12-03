@@ -98,10 +98,15 @@ impl DocHook for BoardHook {
     }
 
     async fn collection(&self, hc: &mut HookCtx<'_>, name: &str, params: &Value) -> Result<Option<Value>> {
-        if name != "board_data" {
+        if !["board_data", "figure", "alarms_by_day"].contains(&name) {
             return Ok(None);
         }
         site::may(hc.ctx, site::READ)?;
+        match name {
+            "figure" => return Ok(Some(site::figure(hc.kernel, hc.ctx, params["what"].as_str().unwrap_or_default()).await?)),
+            "alarms_by_day" => return Ok(Some(site::alarms_by_day(hc.kernel, hc.ctx, params["days"].as_i64().unwrap_or(0)).await?)),
+            _ => {}
+        }
         let board = data::check(params["body"].as_str().unwrap_or_default()).map_err(|why| Error::field("body", why))?;
         let vars = site::json_param(params, "vars")?;
         let plan = data::plan(&board, vars.as_object().unwrap_or(&serde_json::Map::new()), params["last_secs"].as_i64().unwrap_or(3600));

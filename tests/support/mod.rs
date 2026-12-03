@@ -54,6 +54,14 @@ pub async fn workspace_with(slug: &str, settings: KernelSettings) -> T {
     T { k, tenant, admin }
 }
 
+/// A workspace with Studio installed beside IoT Edge, as the package's dashboard needs it: the install itself is the first
+/// check that the dashboard's items are sound.
+pub async fn workspace_with_studio(slug: &str) -> T {
+    let t = workspace(slug).await;
+    t.k.install_packages(t.tenant, &["studio".into()]).await.expect("Studio arrives, and Edge's dashboard with it");
+    t
+}
+
 pub fn obj(v: Value) -> Doc {
     v.as_object().cloned().unwrap()
 }
@@ -88,12 +96,16 @@ pub async fn boot_with(settings: KernelSettings) -> Arc<Kernel> {
     let mut packages = ferrum_domain::packages().expect("packages");
     packages.extend(ferrum_ops::packages().expect("ops"));
     packages.extend(ferrum_app_edge::packages().expect("edge"));
+    packages.extend(ferrum_studio::packages().expect("Studio's packages"));
     let catalog = Catalog::from_packages(packages).expect("catalog");
     assert_eq!(catalog.links_out_of_reach("edge"), Vec::<String>::new(), "whoever fills in a link can look up what it points at");
     let mut hooks = HookRegistry::default();
     ferrum_domain::register(&mut hooks);
     ferrum_ops::register(&mut hooks);
     ferrum_app_edge::register(&mut hooks);
+    // As the server registers it, so that its own operations know who calls and who answers.
+    let studio_packages: Vec<String> = ferrum_studio::packages().expect("Studio's packages").iter().map(|p| p.name().to_string()).collect();
+    hooks.app("studio", &studio_packages, ferrum_studio::register).own("studio", &studio_packages);
     Kernel::boot(db, catalog, hooks, settings, None).await.expect("boot")
 }
 

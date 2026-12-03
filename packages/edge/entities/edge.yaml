@@ -284,6 +284,22 @@
         - {name: vars, label: Variables, type: text, description: "As JSON: {name: value}"}
         - {name: last_secs, label: Last (Seconds), type: int}
       contract: {effect: query, completion: "What each of the board's widgets asks for, read with the caller's own rights and only from sites open to them; nothing is saved", returns: {type: object}}
+    - name: figure
+      label: A Fleet Figure
+      permission: read
+      read_only: true
+      collection: true
+      params:
+        - {name: what, label: What, type: select, options: [alarms, critical_alarms, devices, gateways, gateways_silent, strangers], required: true}
+      contract: {effect: query, completion: "One count of the fleet as the caller may see it (sites closed to them are left out)", returns: {type: object, properties: {value: {type: integer}}}}
+    - name: alarms_by_day
+      label: Alarms Raised by Day
+      permission: read
+      read_only: true
+      collection: true
+      params:
+        - {name: days, label: Days, type: int, description: "1 to 90; 14 when empty"}
+      contract: {effect: query, completion: "How many alarms were raised each day (UTC), on sites open to the caller", returns: {type: object, properties: {points: {type: array, items: {type: object}}}}}
   list: {columns: [dashboard_name, description, customer, shared_at], sort: dashboard_name asc}
 
 - name: EdgeNotifyStep
