@@ -110,6 +110,8 @@ pub trait Transport: Send + Sync {
 pub fn crypto() {
     static CRYPTO: std::sync::Once = std::sync::Once::new();
     CRYPTO.call_once(|| {
+        // The ring provider is flagged for lacking post-quantum groups; the gateway talks to equipment, which has none.
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
     });
 }
@@ -515,6 +517,7 @@ fn acceptor(tls: &Tls, limits: &Limits) -> Result<tokio_rustls::TlsAcceptor, Str
     let chain: Vec<CertificateDer<'static>> =
         CertificateDer::pem_slice_iter(&limits.certificate(cert)?).collect::<Result<_, _>>().map_err(|e| format!("{cert}: {e}"))?;
     let key = PrivateKeyDer::from_pem_slice(&limits.certificate(key)?).map_err(|e| format!("{key}: {e}"))?;
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let config = rustls::ServerConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
