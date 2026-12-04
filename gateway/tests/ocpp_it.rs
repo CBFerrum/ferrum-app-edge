@@ -364,6 +364,7 @@ async fn a_charger_can_be_known_by_its_certificate() {
         tokio::time::sleep(Wait::from_millis(10)).await;
     }
 
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let call = async |who: Option<&rcgen::CertifiedKey>, station: &str| {
         let mut roots = rustls::RootCertStore::empty();

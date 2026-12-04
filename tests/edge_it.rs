@@ -336,3 +336,28 @@ async fn scenario() {
     // ───── robots ─────
     assert_eq!(t.api(&viewer, "GET", "/robots", Value::Null).await.unwrap()["robots"], json!([]));
 }
+
+/// `ferrum_kernel::capability::Invocation` for a collection operation of IoT Edge.
+fn invoke_edge(capability: &str, params: Value, key: &str) -> ferrum_kernel::capability::Invocation {
+    ferrum_kernel::capability::Invocation::new(capability, json!({"params": params})).key(key.to_string())
+}
+
+#[test]
+fn trying_a_definition_is_an_operation_an_engineer_may_call() {
+    run(async {
+        let t = workspace("trydef").await;
+        let engineer = t.person("eng@trydef.test", &["Edge Engineer"]).await;
+        let viewer = t.person("view@trydef.test", &["Edge Viewer"]).await;
+        let params = json!({"body": SCALE, "sample": "12.5 kg"});
+        let route = t.api(&engineer, "POST", "/definitions/try", params.clone()).await.unwrap();
+        let tried = t.k.invoke(&engineer, invoke_edge("edge.device_definition.try_definition", params.clone(), "try-def-1")).await.unwrap();
+        assert_eq!(tried.result, route, "the route and the operation answer the same");
+        assert_eq!(tried.result["decoded"][0]["value"], json!(12.5));
+        let refused = t.k.invoke(&viewer, invoke_edge("edge.device_definition.try_definition", params, "try-def-2")).await;
+        assert!(refused.is_err(), "a viewer does not write definitions, there either: {refused:?}");
+        let mut tx = t.tx().await;
+        let saved: i64 = sqlx::query_scalar("select count(*) from e_device_definition where tenant_id = $1").bind(t.tenant).fetch_one(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(saved, 0, "trying saves nothing");
+    });
+}

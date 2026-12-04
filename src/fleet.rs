@@ -114,7 +114,10 @@ pub async fn chosen(k: &Kernel, ctx: &Ctx, s: &Selection) -> Result<Vec<(Uuid, S
 
 /// Asks each device for the same thing, each in its own transaction. One that cannot says why, and
 /// the rest go on. Each is the person's own request, under their authority.
-pub async fn command(k: &Kernel, ctx: &Ctx, b: &Value) -> Result<Value> {
+///
+/// `key` names this asking: the same key asks each device once, so that a try that failed after some devices were asked
+/// can be made again without a second command for them (the ledger answers the first for the same intent).
+pub async fn command(k: &Kernel, ctx: &Ctx, b: &Value, key: &str) -> Result<Value> {
     let s: Selection = serde_json::from_value(b["select"].clone()).map_err(|e| Error::invalid(e.to_string()))?;
     let operation = b["operation"].as_str().filter(|o| !o.is_empty()).ok_or_else(|| Error::field("operation", "say what to ask for"))?;
     let expires = b["expires_in_secs"].as_i64().unwrap_or(3600).clamp(10, 86_400);
@@ -127,6 +130,7 @@ pub async fn command(k: &Kernel, ctx: &Ctx, b: &Value) -> Result<Value> {
             schema_version: 1,
             payload: b["payload"].clone(),
             expires_in_secs: expires,
+            dedupe_key: Some(format!("fleet:{key}:{id}")),
             workflow_id: Some(format!("bulk:{batch}")),
             issuer: Issuer::Person,
             ..Default::default()
@@ -148,13 +152,13 @@ async fn asked(k: &Kernel, ctx: &Ctx, code: String, cmd: NewCommand) -> Result<V
     }
 }
 
-/// What many devices should be set to. It is the same as asking one, for each.
-pub async fn desire(k: &Kernel, ctx: &Ctx, b: &Value) -> Result<Value> {
+/// What many devices should be set to. It is the same as asking one, for each, under one key as for [`command`].
+pub async fn desire(k: &Kernel, ctx: &Ctx, b: &Value, key_of_asking: &str) -> Result<Value> {
     let s: Selection = serde_json::from_value(b["select"].clone()).map_err(|e| Error::invalid(e.to_string()))?;
     let key = b["key"].as_str().filter(|o| !o.is_empty()).ok_or_else(|| Error::field("key", "say which setting"))?;
     let mut outcomes = Vec::new();
     for (id, code) in chosen(k, ctx, &s).await? {
-        outcomes.push(match crate::site::desire(k, ctx, id, key, &b["value"]).await {
+        outcomes.push(match crate::site::desire(k, ctx, id, key, &b["value"], Some(format!("fleet:{key_of_asking}:{id}"))).await {
             Ok(done) => json!({"device": code, "command": done["command"], "state": done["state"]}),
             Err(e @ (Error::Validation(_) | Error::Invalid(_) | Error::Forbidden(_) | Error::NotFound(_))) => json!({"device": code, "refused": e.to_string()}),
             Err(e) => return Err(e),
@@ -346,6 +350,78 @@ pub async fn health(k: &Kernel, ctx: &Ctx) -> Result<Value> {
     .await?;
     tx.commit().await?;
     Ok(json!({"definitions": by_definition, "sites": by_site, "versions": versions}))
+}
+
+/// A fleet request: what was asked of many devices at once and what each answered. It is made only by asking
+/// (`ask_command`, `ask_setting`), never by hand and never changed.
+pub struct FleetHook;
+
+#[async_trait::async_trait]
+impl ferrum_kernel::DocHook for FleetHook {
+    fn name(&self) -> &'static str {
+        "edge.fleet"
+    }
+
+    async fn validate_change(&self, hc: &mut ferrum_kernel::HookCtx<'_>, old: Option<&Doc>, doc: &Doc) -> Result<()> {
+        if old.is_some() {
+            if !hc.ctx.is_system {
+                return Err(Error::Forbidden("a fleet request is not changed".into()));
+            }
+        } else if doc.get("outcomes").is_none_or(Value::is_null) {
+            return Err(Error::invalid("a fleet request is made by asking: ask_command or ask_setting"));
+        }
+        Ok(())
+    }
+
+    async fn collection(&self, hc: &mut ferrum_kernel::HookCtx<'_>, name: &str, params: &Value) -> Result<Option<Value>> {
+        if !["ask_command", "ask_setting"].contains(&name) {
+            return Ok(None);
+        }
+        let (k, ctx) = (hc.kernel, hc.ctx);
+        crate::site::may(ctx, crate::site::READ)?;
+        let select = crate::site::json_param(params, "select")?;
+        // The key of this asking: the caller's, or a new one, so that a repeat of the same key asks each device once.
+        let key = ctx.effect_key.as_deref().map(str::to_string).unwrap_or_else(|| Uuid::now_v7().to_string());
+        let is_command = name == "ask_command";
+        let (mut answer, summary, batch) = if is_command {
+            let operation = params["operation"].as_str().unwrap_or_default().to_string();
+            let b = json!({"select": select, "operation": params["operation"], "payload": crate::site::json_param(params, "payload")?, "expires_in_secs": params["expires_in_secs"]});
+            let answer = command(k, ctx, &b, &key).await?;
+            let batch = answer["batch"].as_str().unwrap_or(&key).to_string();
+            (answer, operation, batch)
+        } else {
+            let setting = params["key"].as_str().unwrap_or_default().to_string();
+            let b = json!({"select": select, "key": params["key"], "value": crate::site::json_param(params, "value")?});
+            let answer = desire(k, ctx, &b, &key).await?;
+            (answer, format!("set {setting}"), key.clone())
+        };
+        let outcomes = answer["outcomes"].clone();
+        let list = outcomes.as_array().cloned().unwrap_or_default();
+        let refused = list.iter().filter(|o| o.get("refused").is_some()).count();
+        let asked = list.iter().filter(|o| o.get("command").is_some()).count();
+        let mut doc = Doc::new();
+        doc.insert("summary".into(), json!(summary.chars().take(140).collect::<String>()));
+        doc.insert("kind".into(), json!(if is_command { "Command" } else { "Setting" }));
+        doc.insert("asked_at".into(), json!(Utc::now()));
+        doc.insert("selection".into(), select);
+        if is_command {
+            doc.insert("operation".into(), json!(params["operation"]));
+            doc.insert("payload".into(), crate::site::json_param(params, "payload")?);
+        } else {
+            doc.insert("setting".into(), json!(params["key"]));
+            doc.insert("payload".into(), crate::site::json_param(params, "value")?);
+        }
+        doc.insert("batch".into(), json!(batch));
+        doc.insert("asked".into(), json!(asked));
+        doc.insert("refused".into(), json!(refused));
+        doc.insert("outcomes".into(), outcomes);
+        // Written for the caller with the app's rights: a person has no write right on a request, only to ask.
+        let mut own = elevated(ctx);
+        own.app = None;
+        let made = k.insert_tx(&own, hc.tx, "EdgeFleetRequest", doc).await?;
+        answer["request"] = json!(ferrum_domain::util::id(&made, "id"));
+        Ok(Some(answer))
+    }
 }
 
 #[cfg(test)]

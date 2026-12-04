@@ -27,6 +27,17 @@
     - {name: stop_joining, label: Stop Devices Adding Themselves, permission: write,
        contract: {agent: {money: false, destructive: true, decides: false}, effect: transactional_action, completion: "No device can add itself with this definition's key any more, committed with this receipt",
                   returns: {type: object, properties: {key: {type: "null"}, secret: {type: "null"}}}}}
+    - name: try_definition
+      label: Try a Definition
+      permission: read
+      read_only: true
+      collection: true
+      params:
+        - {name: body, label: Definition, type: text, required: true}
+        - {name: topic, label: Topic, type: data}
+        - {name: sample, label: Sample, type: text}
+        - {name: sample_hex, label: Sample in Hex, type: text}
+      contract: {effect: query, completion: "What the definition reads from the sample, by the code a gateway runs; nothing is saved. Takes Edge Engineer", returns: {type: object}}
   list: {columns: [definition_name, status, revision], sort: definition_name asc}
 
 - name: EdgeRule
@@ -113,6 +124,16 @@
     - {name: revise, label: Change It, permission: write,
        contract: {agent: {money: false, destructive: false, decides: false}, effect: transactional_action, completion: "A flow In Review or Approved is a Draft again and its approval is gone; a live revision keeps running until a new one is run, committed with this receipt",
                   returns: {type: object, properties: {done: {type: string}}}}}
+    - name: try_flow
+      label: Try a Flow
+      permission: read
+      read_only: true
+      collection: true
+      params:
+        - {name: body, label: Flow, type: text, required: true}
+        - {name: script, label: Script, type: text, description: "As JSON: a list of scripted inputs"}
+        - {name: until, label: Until, type: int}
+      contract: {effect: query, completion: "Whether the flow is sound and what it would do for the script; nothing is saved. Takes Edge Engineer or Edge Reviewer", returns: {type: object}}
   list: {columns: [flow_name, status, live, revision, site], sort: flow_name asc}
 
 - name: EdgeAlarm
@@ -253,6 +274,32 @@
     - {name: unshare, label: Stop Sharing, permission: write,
        contract: {agent: {money: false, destructive: true, decides: false}, effect: transactional_action, completion: "The dashboard has no link: the last one stops working, committed with this receipt",
                   returns: {type: object, properties: {shared: {type: boolean}}}}}
+    - name: board_data
+      label: Read a Board's Data
+      permission: read
+      read_only: true
+      collection: true
+      params:
+        - {name: body, label: Board, type: text, required: true}
+        - {name: vars, label: Variables, type: text, description: "As JSON: {name: value}"}
+        - {name: last_secs, label: Last (Seconds), type: int}
+      contract: {effect: query, completion: "What each of the board's widgets asks for, read with the caller's own rights and only from sites open to them; nothing is saved", returns: {type: object}}
+    - name: figure
+      label: A Fleet Figure
+      permission: read
+      read_only: true
+      collection: true
+      params:
+        - {name: what, label: What, type: select, options: [alarms, critical_alarms, devices, gateways, gateways_silent, strangers], required: true}
+      contract: {effect: query, completion: "One count of the fleet as the caller may see it (sites closed to them are left out)", returns: {type: object, properties: {value: {type: integer}}}}
+    - name: alarms_by_day
+      label: Alarms Raised by Day
+      permission: read
+      read_only: true
+      collection: true
+      params:
+        - {name: days, label: Days, type: int, description: "1 to 90; 14 when empty"}
+      contract: {effect: query, completion: "How many alarms were raised each day (UTC), on sites open to the caller", returns: {type: object, properties: {points: {type: array, items: {type: object}}}}}
   list: {columns: [dashboard_name, description, customer, shared_at], sort: dashboard_name asc}
 
 - name: EdgeNotifyStep
@@ -444,3 +491,53 @@
     - {name: last_run, type: datetime, read_only: true, no_copy: true, in_list: true}
     - {name: last_result, type: text, read_only: true, no_copy: true, in_list: true}
   list: {columns: [schedule_name, enabled, report, at_time, last_run, last_result], sort: schedule_name asc}
+
+- name: EdgeFleetRequest
+  label: Fleet Request
+  label_plural: Fleet Requests
+  kind: master
+  module: edge
+  title_field: summary
+  description: One thing asked of many devices at once, a command or a setting. Asking goes through the ledger for each device on its own, which asks for the dispatch role and a site open to the caller; what each device answered stays here.
+  agent: {money: false, decides: true, sends: false}
+  fields:
+    - {name: summary, type: data, read_only: true, in_list: true}
+    - {name: kind, type: select, options: [Command, Setting], read_only: true, in_list: true, in_filter: true}
+    - {name: asked_at, type: datetime, read_only: true, in_list: true}
+    - {name: selection, type: json, read_only: true, description: "Which devices were chosen: ids, q, site, definition, tag, asset"}
+    - {name: operation, type: data, read_only: true, in_list: true}
+    - {name: setting, type: data, read_only: true}
+    - {name: payload, type: json, read_only: true}
+    - {name: batch, type: data, read_only: true, hidden: true}
+    - {name: asked, type: int, read_only: true, in_list: true}
+    - {name: refused, type: int, read_only: true, in_list: true}
+    - {name: outcomes, type: json, read_only: true}
+  list: {columns: [asked_at, kind, summary, asked, refused], sort: asked_at desc}
+  actions:
+    - name: ask_command
+      label: Ask Many Devices
+      permission: create
+      collection: true
+      params:
+        - {name: select, label: Which Devices, type: text, required: true, description: "As JSON: {ids, q, site, definition, tag, asset}"}
+        - {name: operation, label: Operation, type: data, required: true}
+        - {name: payload, label: Payload, type: text, description: "As JSON"}
+        - {name: expires_in_secs, label: Expires In (Seconds), type: int}
+      contract:
+        agent: {money: false, destructive: false, decides: true}
+        effect: transactional_action
+        completion: "One command for each chosen device went through the ledger, each on its own: a device that cannot be asked says why and the rest go on. The request and every outcome are kept. At most once for one key"
+        returns: {type: object, properties: {request: {type: string, format: uuid}, batch: {type: string}, outcomes: {type: array, items: {type: object}}}}
+    - name: ask_setting
+      label: Ask Many Devices for a Setting
+      permission: create
+      collection: true
+      params:
+        - {name: select, label: Which Devices, type: text, required: true, description: "As JSON: {ids, q, site, definition, tag, asset}"}
+        - {name: key, label: Setting, type: data, required: true}
+        - {name: value, label: Value, type: text, description: "As JSON: 40, true or \"on\""}
+      contract:
+        agent: {money: false, destructive: false, decides: true}
+        effect: transactional_action
+        completion: "The setting is wanted at that value on each chosen device and a command asks each for it through the ledger, each on its own. The request and every outcome are kept. At most once for one key"
+        returns: {type: object, properties: {request: {type: string, format: uuid}, outcomes: {type: array, items: {type: object}}}}

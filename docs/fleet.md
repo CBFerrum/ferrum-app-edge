@@ -33,6 +33,11 @@ and a site that admits the person. A device that cannot be asked says why, the r
 is kept of what was refused. Asking one device for a setting (`PUT /devices/{id}/desired`) is the
 same. Nothing chosen is not everything: an empty selection is refused.
 
+The two are the operations `edge.edge_fleet_request.ask_command` and `ask_setting`, for people, agents and programs alike.
+Each asking leaves an **Edge Fleet Request** with the selection, what was asked and how each device answered; it is
+made only by asking and never changed. One Idempotency-Key asks each device once, so a try that failed halfway can be
+made again.
+
 ## By the clock
 
 An **Edge Schedule** asks a site's, a definition's or a tag's devices for something every so many

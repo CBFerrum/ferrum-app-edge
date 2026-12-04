@@ -280,3 +280,25 @@ async fn scenario() {
     let long = FlowTrace::new(gateway_flow, Utc::now(), Trace { node: "in".into(), device: None, value: json!("x".repeat(5_000)), ports: vec![] });
     assert_eq!(long.step.value, json!({"too_long_to_show": 5002}));
 }
+
+#[test]
+fn trying_a_flow_is_an_operation() {
+    run(async {
+        let t = workspace("tryflow").await;
+        let engineer = t.person("eng@tryflow.test", &["Edge Engineer"]).await;
+        let reviewer = t.person("rev@tryflow.test", &["Edge Reviewer"]).await;
+        let viewer = t.person("view@tryflow.test", &["Edge Viewer"]).await;
+        let body = "{\"nodes\": []}";
+        let route = t.api(&engineer, "POST", "/flows/try", json!({"body": body})).await.unwrap();
+        let call = |key: &str| ferrum_kernel::capability::Invocation::new("edge.edge_flow.try_flow", json!({"params": {"body": body}})).key(key.to_string());
+        let tried = t.k.invoke(&engineer, call("try-flow-1")).await.unwrap();
+        assert_eq!(tried.result, route, "the route and the operation answer the same");
+        assert_eq!(tried.result["ok"], json!(false), "{}", tried.result);
+        assert!(t.k.invoke(&reviewer, call("try-flow-2")).await.is_ok(), "a reviewer may try a flow");
+        assert!(t.k.invoke(&viewer, call("try-flow-3")).await.is_err(), "a viewer may not");
+        let mut tx = t.tx().await;
+        let saved: i64 = sqlx::query_scalar("select count(*) from e_edge_flow where tenant_id = $1").bind(t.tenant).fetch_one(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(saved, 0, "trying saves nothing");
+    });
+}

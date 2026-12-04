@@ -1,5 +1,5 @@
 package: edge
-version: 0.5.1
+version: 0.6.0
 label: IoT Edge
 description: Device definitions, edge rules and flows, alarms, exports and releases
 depends: [ops]
@@ -13,7 +13,7 @@ modules:
     label: IoT Edge
     icon: factory
     order: 61
-    items: [DeviceDefinition, EdgeRule, EdgeFlow, EdgeAlarm, EdgeCondition, EdgeNotifyRule, EdgeExport, EdgeRelease, EdgeDashboard, EdgeAsset, EdgeFirmware, EdgeRollout, EdgeSchedule, EdgeCustomer, EdgeRelation, EdgeReportSchedule]
+    items: [DeviceDefinition, EdgeRule, EdgeFlow, EdgeAlarm, EdgeCondition, EdgeNotifyRule, EdgeExport, EdgeRelease, EdgeDashboard, EdgeAsset, EdgeFirmware, EdgeRollout, EdgeSchedule, EdgeCustomer, EdgeRelation, EdgeReportSchedule, EdgeFleetRequest]
 
 overlays:
   - entity: Device
@@ -157,6 +157,7 @@ roles:
       - {entity: EdgeRule, read: true}
       - {entity: EdgeFlow, read: true}
       - {entity: EdgeAlarm, read: true}
+      - {entity: EdgeFleetRequest, read: true, create: true}
       - {entity: EdgeCondition, read: true}
       - {entity: EdgeExport, read: true}
       - {entity: EdgeRelease, read: true}
@@ -178,6 +179,7 @@ roles:
       - {entity: EdgeRule, read: true, write: true, create: true, delete: true, export: true, import: true}
       - {entity: EdgeFlow, read: true, write: true, create: true, delete: true, export: true, import: true}
       - {entity: EdgeAlarm, read: true, write: true, export: true}
+      - {entity: EdgeFleetRequest, read: true, create: true}
       - {entity: EdgeCondition, read: true, export: true}
       - {entity: EdgeExport, read: true, write: true, create: true, delete: true}
       - {entity: EdgeRelease, read: true, write: true, create: true}
@@ -202,6 +204,7 @@ roles:
       - {entity: DeviceDefinition, read: true}
       - {entity: EdgeRule, read: true}
       - {entity: EdgeAlarm, read: true}
+      - {entity: EdgeFleetRequest, read: true, create: true}
       - {entity: EdgeCondition, read: true}
       - {entity: EdgeExport, read: true}
       - {entity: EdgeDashboard, read: true}
@@ -219,3 +222,22 @@ events:
 personal_data:
   - {entity: EdgeCustomer, match: people.user_email, erase: [people]}
   - {entity: EdgeReportSchedule, match: recipients.email, erase: [recipients]}
+
+# One dashboard ships with the app, shown by Studio when it is installed. Every tile asks Edge's own read-only operation
+# and not a Studio card on a record, because a site marked members-only is closed by Edge's code and not by a record rule.
+studio:
+  - entity: Dashboard
+    name: IoT Edge overview
+    record:
+      module: edge
+      refresh_interval: 60
+      layout:
+        - {i: alarms, x: 0, y: 0, w: 3, h: 2, type: capability, label: Alarms not cleared, capability: edge.edge_dashboard.figure, params: {what: alarms}, view: number, format: int, target: "0", direction: lower}
+        - {i: critical, x: 3, y: 0, w: 3, h: 2, type: capability, label: Critical alarms, capability: edge.edge_dashboard.figure, params: {what: critical_alarms}, view: number, format: int, target: "0", direction: lower}
+        - {i: devices, x: 6, y: 0, w: 3, h: 2, type: capability, label: Devices in service, capability: edge.edge_dashboard.figure, params: {what: devices}, view: number, format: int}
+        - {i: silent, x: 9, y: 0, w: 3, h: 2, type: capability, label: Gateways not heard from, capability: edge.edge_dashboard.figure, params: {what: gateways_silent}, view: number, format: int, target: "0", direction: lower}
+        - {i: raised, x: 0, y: 2, w: 9, h: 4, type: capability, label: Alarms raised by day, capability: edge.edge_dashboard.alarms_by_day, params: {days: 14}, view: series}
+        - {i: strangers, x: 9, y: 2, w: 3, h: 2, type: capability, label: Devices nobody has claimed, capability: edge.edge_dashboard.figure, params: {what: strangers}, view: number, format: int}
+        - {i: open, x: 9, y: 4, w: 3, h: 2, type: shortcut, label: Open alarms, entity: EdgeAlarm, filters: [[status, "!=", Cleared]]}
+      sharing: roles
+      roles: [{role: Edge Viewer}, {role: Edge Engineer}, {role: Edge Reviewer}]

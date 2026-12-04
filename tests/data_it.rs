@@ -126,6 +126,24 @@ async fn scenario() {
     assert_eq!(chosen["now"]["data"], json!([]), "what the person chose wins: {chosen}");
     assert_eq!(chosen["also"]["data"].as_array().unwrap().len(), 2, "and only where the variable is used");
     assert!(t.api(&outsider, "POST", "/boards/data", json!({"body": body})).await.is_err());
+    // a_boards_data_through_the_operation_is_the_routes: the operation answers what the route does, and refuses who the route refuses.
+    let call = |key: &str| {
+        let params = json!({"body": body, "vars": json!({"machine": quiet}).to_string()});
+        ferrum_kernel::capability::Invocation::new("edge.edge_dashboard.board_data", json!({"params": params})).key(key.to_string())
+    };
+    // How old a reading is, and the window it was read in, move with the clock between two asks: everything else is the same.
+    fn without_ages(v: &serde_json::Value) -> serde_json::Value {
+        match v {
+            serde_json::Value::Object(m) => {
+                m.iter().filter(|(k, _)| !["age_secs", "from", "to"].contains(&k.as_str())).map(|(k, v)| (k.clone(), without_ages(v))).collect()
+            }
+            serde_json::Value::Array(a) => a.iter().map(without_ages).collect(),
+            other => other.clone(),
+        }
+    }
+    let by_operation = t.k.invoke(&viewer, call("board-data-1")).await.unwrap().result;
+    assert_eq!(without_ages(&by_operation), without_ages(&chosen), "the same as the route's");
+    assert!(t.k.invoke(&outsider, call("board-data-2")).await.is_err());
 
     // ───── what cannot be a dashboard is not saved ─────
     let save = |name: &str, body: String| {

@@ -75,6 +75,8 @@ uuid = { workspace = true }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 ed25519-dalek = { version = "2.2", default-features = false, features = ["std", "fast"] }
 tokio = { workspace = true, features = ["net"] }
+# Its overview dashboard is a Studio item: the dashboard test installs Studio beside it.
+ferrum-studio = { git = "https://github.com/CBFerrum/Ferrum", branch = "main" }
 
 [lints]
 workspace = true
