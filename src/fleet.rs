@@ -352,28 +352,6 @@ pub async fn health(k: &Kernel, ctx: &Ctx) -> Result<Value> {
     Ok(json!({"definitions": by_definition, "sites": by_site, "versions": versions}))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_csv_line_can_hold_a_comma() {
-        assert_eq!(cells(r#"PRESS-1, "Press, big" ,"say ""hi""",,"#), ["PRESS-1", "Press, big", r#"say "hi""#, "", ""]);
-    }
-
-    #[test]
-    fn nothing_is_not_everything() {
-        assert!(Selection::default().is_empty());
-        assert!(!Selection { tag: Some("line-1".into()), ..Default::default() }.is_empty());
-        let mut q = serde_json::Map::new();
-        q.insert("q".into(), json!(""));
-        q.insert("tag".into(), json!("cold"));
-        q.insert("site".into(), json!("not a uuid"));
-        let s = Selection::from_query(&q);
-        assert_eq!((s.q, s.tag.as_deref(), s.site), (None, Some("cold"), None));
-    }
-}
-
 /// A fleet request: what was asked of many devices at once and what each answered. It is made only by asking
 /// (`ask_command`, `ask_setting`), never by hand and never changed.
 pub struct FleetHook;
@@ -443,5 +421,27 @@ impl ferrum_kernel::DocHook for FleetHook {
         let made = k.insert_tx(&own, hc.tx, "EdgeFleetRequest", doc).await?;
         answer["request"] = json!(ferrum_domain::util::id(&made, "id"));
         Ok(Some(answer))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_csv_line_can_hold_a_comma() {
+        assert_eq!(cells(r#"PRESS-1, "Press, big" ,"say ""hi""",,"#), ["PRESS-1", "Press, big", r#"say "hi""#, "", ""]);
+    }
+
+    #[test]
+    fn nothing_is_not_everything() {
+        assert!(Selection::default().is_empty());
+        assert!(!Selection { tag: Some("line-1".into()), ..Default::default() }.is_empty());
+        let mut q = serde_json::Map::new();
+        q.insert("q".into(), json!(""));
+        q.insert("tag".into(), json!("cold"));
+        q.insert("site".into(), json!("not a uuid"));
+        let s = Selection::from_query(&q);
+        assert_eq!((s.q, s.tag.as_deref(), s.site), (None, Some("cold"), None));
     }
 }

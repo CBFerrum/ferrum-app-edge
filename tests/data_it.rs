@@ -131,7 +131,16 @@ async fn scenario() {
         let params = json!({"body": body, "vars": json!({"machine": quiet}).to_string()});
         ferrum_kernel::capability::Invocation::new("edge.edge_dashboard.board_data", json!({"params": params})).key(key.to_string())
     };
-    assert_eq!(t.k.invoke(&viewer, call("board-data-1")).await.unwrap().result, chosen, "the same as the route's");
+    // How old a reading is moves between two asks: everything else is the same.
+    fn without_ages(v: &serde_json::Value) -> serde_json::Value {
+        match v {
+            serde_json::Value::Object(m) => m.iter().filter(|(k, _)| *k != "age_secs").map(|(k, v)| (k.clone(), without_ages(v))).collect(),
+            serde_json::Value::Array(a) => a.iter().map(without_ages).collect(),
+            other => other.clone(),
+        }
+    }
+    let by_operation = t.k.invoke(&viewer, call("board-data-1")).await.unwrap().result;
+    assert_eq!(without_ages(&by_operation), without_ages(&chosen), "the same as the route's");
     assert!(t.k.invoke(&outsider, call("board-data-2")).await.is_err());
 
     // ───── what cannot be a dashboard is not saved ─────

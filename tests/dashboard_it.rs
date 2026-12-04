@@ -23,7 +23,7 @@ async fn alarm(t: &T, device: Uuid, severity: &str, status: &str, days_ago: i64)
 
 async fn active_device(t: &T, code: &str, site: Uuid, seed: u8) -> Uuid {
     let (gw, _) = gateway(t, &format!("GW-{code}"), site, seed).await;
-    let doc = json!({"device_name": code, "device_code": code, "kind": "Machine", "site": site, "gateway": gw});
+    let doc = json!({"device_name": code, "device_code": code, "kind": "Machine", "site": site, "gateway": gw, "operations": [{"operation": "fan.stop"}]});
     let device = id_of(&t.insert("Device", doc).await);
     for to in [
         ferrum_ops::contract::Lifecycle::Claimed,
