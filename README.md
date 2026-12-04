@@ -44,9 +44,9 @@ Ferrum coordinates equipment and does not control it. Motion, machine sequencing
 
 | | |
 |---|---|
-| 📦 Version | `0.6.6` (the app). The gateway `ferrum-site` is built from this repository's workspace, version `0.4.0` in `Cargo.toml` |
+| 📦 Version | `0.9.0` (package `edge` 0.6.0). The gateway `ferrum-site` is built from this repository's workspace, version `0.4.0` in `Cargo.toml` |
 | 🧱 Kind | Own interface at `/edge/`, plus a gateway you install on location |
-| 🗃️ What it adds | 19 entities (16 records and 3 child tables) in the `edge` package, plus fields on Ops devices |
+| 🗃️ What it adds | 20 entities (17 records and 3 child tables) in the `edge` package, plus fields on Ops devices |
 | 👥 Roles | 3: Edge Viewer, Edge Engineer, Edge Reviewer |
 | 📊 Reports | 3: Device Availability, Alarm History, Readings by the Hour |
 | 📣 Events | 4: Edge condition opened, held again, cleared, interrupted |
@@ -55,6 +55,7 @@ Ferrum coordinates equipment and does not control it. Motion, machine sequencing
 | 🤝 Works with | Operations (command ledger, identity, telemetry), the workspace portal, Ferrum's assistant and MCP |
 | 🌍 Languages | English, Arabic and Hindi (translated by a model, to be reviewed by native speakers) |
 | 🧪 Tests | 420 Rust tests across app, gateway and contract; 8 interface test files |
+| ⚠️ Proven on | Test doubles and CI services only. Nothing has run on hardware or against a real device |
 | 📄 Licence | AGPL-3.0-or-later |
 
 ## 📸 Screenshots
@@ -149,6 +150,7 @@ These show a workspace with a simulated plant: gateways, devices, a running flow
 - **Try it with nothing attached.** A definition is tried on a sample before it is published; a flow's simulation is required before review.
 - **Secrets stay on the site.** `{secret.x}` in a definition is filled from the gateway's own `secrets`, and a failure never quotes an address that might hold one.
 - **50 templates.** From `modbus-tcp-plc` and `s7-plc` to `vda5050-3`, `open-rmf`, `opentcs`, `rosbridge`, `mir-rest`, `ur-dashboard`, `chirpstack-lorawan`, `ttn-webhook`, `sigfox-callback`, `zigbee2mqtt`, `ocpp-chargers`, `lwm2m-devices`, `receipt-printer` and more. A template is a start, not a promise: none has been tried on the equipment it names.
+- **Hex with placeholders.** `hex: "{payload.hex}"` is decoded when the command is sent, so a till's bytes reach a printer as sent.
 
 ### 📡 Devices that call in
 
@@ -201,7 +203,7 @@ These show a workspace with a simulated plant: gateways, devices, a running flow
 - **History.** Long ranges by rollup and short ones by sample, in partitions and rollups on PostgreSQL.
 - **Robots.** Where each robot says it is, on a plan of the site.
 - **Maps.** Where devices say they are.
-- **Reports.** Device Availability, Alarm History and Readings by the Hour, to read and export, and sent by schedule.
+- **Reports.** Device Availability, Alarm History and Readings by the Hour, to read and export, and sent by schedule. A recipient is a member of the workspace and each report runs as that member, so people receive only what they may read; a departed or disabled recipient is skipped and the schedule says so. The send hour follows the site's time zone through summer time.
 
 ### 🚚 Fleet at once
 
@@ -209,6 +211,7 @@ These show a workspace with a simulated plant: gateways, devices, a running flow
 - **Edge Asset.** A thing that matters and is not a device, a building or a cold room. Assets sit inside each other, a device belongs to one, and an asset takes in everything under it.
 - **Edge Relation.** Any way two devices belong together beyond what assets say (this pump feeds that tank). It shows on both devices and finds them for a bulk ask. It moves nothing.
 - **Bulk commands and desired state.** Up to 500 devices at a time, each through the ledger as the person's own request, which takes Operations' Ops Dispatcher or Ops Manager and a site that admits them. A members-only site's devices are not listed or chosen for anyone it does not list. An empty selection is refused.
+- **Fleet request.** Each bulk command or desired-state change goes through one declared operation (`ask_command`, `ask_setting`) and leaves an **Edge Fleet Request**: who asked, the selection, what was asked and what each device answered. The ledger still decides device by device. One Idempotency-Key asks each device once, so a try that failed halfway can be made again. A request is made only by asking and is never changed.
 - **Edge Schedule.** Ask a site's, definition's or tag's devices for something every N minutes or at a time on given days, as automation under an envelope.
 - **Firmware.** *Edge Firmware* says what a file is and its SHA-256. *Edge Rollout* takes it to devices a few at a time (`percent` of the fleet, `batch` at once), stopping by itself at `stop_after` failures, and only on the sites open to whoever started it. Only for devices of a definition that allows it, commissioned for `firmware.update`, of kind Sensor, Meter, Scanner or Station. **Never** a robot, a controller, a machine or a fleet. Devices fetch chunks over MQTT, HTTP or CoAP as ThingsBoard's clients expect.
 - **Solutions.** Definitions, rules, flows and dashboards that go together. *Cold rooms* and *Energy meters* come with the app; *Download what is here* makes one to take elsewhere, with no exports, secrets or tokens. They install as drafts.
@@ -252,7 +255,8 @@ These show a workspace with a simulated plant: gateways, devices, a running flow
 - **Asking equipment.** A command or a setting for devices, one or many, also takes Operations' Ops Dispatcher or Ops Manager and a site that admits the person, administrators included: the ledger decides, device by device. Settling a charging session takes Edge Engineer or Ops Manager, and an administrator needs one of them too; reading and configuring need no role of an administrator.
 - **Members-only sites.** A site Operations marks members-only is closed in IoT Edge to everyone it does not list, administrators aside: its devices, gateways, alarms, charging sessions, robots, scans, rollouts, flow traces and report rows are not shown or counted, and a device or an alarm of it asked for by id is not there. A device of no site is everyone's. A shared dashboard link shows whoever holds it what its saved layout reads.
 - **Personal-data requests.** Customers' people and report recipients are found by their address in their rows; erasure removes those rows and leaves the customer and the schedule.
-- **Audit.** Each flow step through approval is in the audit trail; commands carry who asked.
+- **History.** Each flow step through approval is on the record's activity trail; commands carry who asked.
+- **Operations for people and agents.** Every action a person can press (acknowledging, clearing, assigning and shelving an alarm, sharing a dashboard, claiming a device, asking one or many devices, importing, installing a solution, settling a charging session) is a declared operation with a contract; the routes call it as the person, with the role the route always took, and a repeat under one key answers `repeated`. Trying a definition, trying a flow and reading a dashboard's data are declared read-only operations. Every action declares what an agent may do with it: commands to devices, a device's ways in, claims, settlement, publishing and approving stay a person's decision.
 - **Support report.** The workspace's support report counts gateways in service that have spoken, those not heard from for five minutes, and those whose last word named problems, as counts only, so a partner or the control plane sees how they are and nothing else.
 - **Assistant.** Ferrum's assistant knows the states of definitions, flows, alarms and rollouts, and suggests "Which alarms are active now?", "Which rollouts are running?" and "Which flows are waiting for review?".
 
@@ -318,7 +322,8 @@ Nothing a flow can say reaches equipment except as a request the ledger decides.
 | Edge Schedule | Ask devices by the clock | every N minutes or at a time, days, operation, payload |
 | Edge Customer | Someone who owns devices | people |
 | Edge Relation | How two devices belong together | from, relation, to |
-| Edge Report Schedule | A report sent by itself | report, format, time, days, recipients |
+| Edge Report Schedule | A report sent by itself | report, format, time, time zone, days, recipients |
+| Edge Fleet Request | One command or setting asked of many devices, kept as made | kind, selection, what was asked, each device's answer; made only by asking |
 | Notify Step, Customer Person, Report Recipient | Child rows | |
 
 Fields added to Operations' *Device*: definition, address, settings, concurrency, MQTT client and user, certificate fingerprint, reached through, owned by, shows its customer, tags and belongs to.
