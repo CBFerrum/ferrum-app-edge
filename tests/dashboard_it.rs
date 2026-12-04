@@ -55,7 +55,7 @@ fn edge_items_install_and_show_with_a_viewers_rights() {
         alarm(&t, hall_fan, "Warning", "Cleared", 0).await;
         alarm(&t, clean_fan, "Critical", "Active", 0).await;
 
-        let listed = ferrum_studio::builder::list(&k, &t.admin, "Dashboard", None, None, Some("edge")).await.unwrap();
+        let listed = ferrum_studio::builder::list(&k, &viewer, "Dashboard", None, None, Some("edge")).await.unwrap();
         let rows = listed["rows"].as_array().unwrap();
         let named = |r: &&Value| r["label"] == "IoT Edge overview" || r["name"] == "IoT Edge overview";
         let row = rows.iter().find(named).unwrap_or_else(|| panic!("the package's dashboard is listed: {listed}"));

@@ -131,10 +131,12 @@ async fn scenario() {
         let params = json!({"body": body, "vars": json!({"machine": quiet}).to_string()});
         ferrum_kernel::capability::Invocation::new("edge.edge_dashboard.board_data", json!({"params": params})).key(key.to_string())
     };
-    // How old a reading is moves between two asks: everything else is the same.
+    // How old a reading is, and the window it was read in, move with the clock between two asks: everything else is the same.
     fn without_ages(v: &serde_json::Value) -> serde_json::Value {
         match v {
-            serde_json::Value::Object(m) => m.iter().filter(|(k, _)| *k != "age_secs").map(|(k, v)| (k.clone(), without_ages(v))).collect(),
+            serde_json::Value::Object(m) => {
+                m.iter().filter(|(k, _)| !["age_secs", "from", "to"].contains(&k.as_str())).map(|(k, v)| (k.clone(), without_ages(v))).collect()
+            }
             serde_json::Value::Array(a) => a.iter().map(without_ages).collect(),
             other => other.clone(),
         }
